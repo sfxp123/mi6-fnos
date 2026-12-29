@@ -35,6 +35,9 @@ cd linux && git checkout c061d70            # 基线 commit 见 kernel/UPSTREAM_
 git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
 ```
 
+**完整源码包（离线备份）**：<https://github.com/sfxp123/mi6-fnos/releases/tag/v6.18.0-mi6-618>
+`mi6-fnos-kernel-src-6.18.0-mi6-618.tar.gz`（296 MB）是**已应用全部改动**的完整 6.18 源码树（排除 `.git` 与编译产物），解压即可 `make`；sha256 `0da76918830c9d85bbde4fb527909deb84785778c78bb578f51909c1ceee912d`。
+
 `0001-mi6-618-working-tree.patch` 是从**实际参与编译的源码树**（`/tmp/k618/work`）相对上游基线导出的完整 diff，共 24 个文件，覆盖 clk / gdsc、adreno / DPU / DSI、arm-smmu、venus（7 个文件）、ath10k、sagit 设备树等。
 
 ---
