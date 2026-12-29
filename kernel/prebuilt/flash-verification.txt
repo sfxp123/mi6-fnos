@@ -1,0 +1,11 @@
+time=20261225-184336
+img=/tmp/mi6dev/v6/boot-fnos-618-gpu.img
+img_size=8695808
+img_sha256=b12a06db0e219e4f9db35451871930d44db0fce3eef7576c2d046134921809e4
+boot_prefix_sha256_after=b12a06db0e219e4f9db35451871930d44db0fce3eef7576c2d046134921809e4
+boot_before_full_sha256=f54702792c62970b323ff9e375124499bcf8cce118862a3523ad3eae33bf07cf
+recovery_sha256_before=2da11f97372f9aac0156e57987067acd193242d3b220420e9f1ef30c0be73d89
+recovery_sha256_after=2da11f97372f9aac0156e57987067acd193242d3b220420e9f1ef30c0be73d89
+boot_before_backup=/tmp/mi6dev/v6/pre-gpu-flash-20261225-184336/boot-before.img
+recovery_before_backup=/tmp/mi6dev/v6/pre-gpu-flash-20261225-184336/recovery-before.img
+TWRP_VERSION=3.7.0_9-0

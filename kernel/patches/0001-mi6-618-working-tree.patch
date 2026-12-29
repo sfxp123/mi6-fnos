@@ -1,0 +1,835 @@
+diff --git a/arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dts b/arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dts
+index 0cac06f25..ee3fcbae1 100644
+--- a/arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dts
++++ b/arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dts
+@@ -54,6 +54,7 @@ mpss_mem: memory@8d000000 {
+ 			no-map;
+ 		};
+ 
++
+ 		venus_mem: memory@94000000 {
+ 			reg = <0x0 0x94000000 0x0 0x500000>;
+ 			no-map;
+@@ -96,13 +97,13 @@ cont_splash_mem: memory@9d400000 {
+ 		};
+ 
+ 		/* For getting crash logs using Android downstream kernels */
+-		ramoops@ac000000 {
++		ramoops@b0000000 {
+ 			compatible = "ramoops";
+-			reg = <0x0 0xac000000 0x0 0x200000>;
+-			console-size = <0x80000>;
+-			pmsg-size = <0x40000>;
+-			record-size = <0x8000>;
+-			ftrace-size = <0x20000>;
++			reg = <0x0 0xb0000000 0x0 0x200000>;
++			no-map;
++			record-size = <0x20000>;
++			console-size = <0x100000>;
++			pmsg-size = <0x80000>;
+ 		};
+ 
+ 		/*
+@@ -705,3 +706,115 @@ &wifi {
+ 	vdd-3.3-ch0-supply = <&vreg_l25a_3p3>;
+ 	status = "okay";
+ };
++
++
++
++&venus {
++	status = "okay";
++};
++
++
++/* Winning combo: SLPI + ADSP enabled (keeps MPSS stable) + keep upstream no-msa-ready-indicator */
++&remoteproc_adsp {
++	status = "okay";
++	firmware-name = "qcom/msm8998/xiaomi/adsp.mbn";
++};
++
++&remoteproc_slpi {
++	status = "okay";
++	firmware-name = "qcom/msm8998/xiaomi/slpi_v2.mbn";
++};
++
++&remoteproc_mss {
++	status = "okay";
++	firmware-name = "qcom/msm8998/xiaomi/mba.mbn", "qcom/msm8998/xiaomi/modem.mbn";
++	/delete-node/ metadata;
++};
++
++/* GPU + Display port from verified v5 sagit config */
++&{/reserved-memory} {
++	zap_shader_region: memory@f7900000 {
++		compatible = "shared-dma-pool";
++		reg = <0x00 0xf7900000 0x00 0x2000>;
++		no-map;
++	};
++};
++
++&mdss {
++	status = "okay";
++};
++
++&mdss_mdp {
++	status = "okay";
++};
++
++&mdss_dsi0 {
++	status = "okay";
++	vdd-supply = <&vreg_l1a_0p875>;
++	vdda-supply = <&vreg_l2a_1p2>;
++
++	panel: panel@0 {
++		compatible = "jdi,fhd-r63452";
++		reg = <0x0>;
++		backlight = <&pmi8998_wled>;
++		reset-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
++		disp-te-gpios = <&tlmm 10 GPIO_ACTIVE_LOW>;
++		ibb-supply = <&ibb>;
++		lab-supply = <&lab>;
++		vddio-supply = <&vreg_l14a_1p8>;
++		pinctrl-names = "default", "sleep";
++		pinctrl-0 = <&mdss_dsi_active_state>;
++		pinctrl-1 = <&mdss_dsi_suspend_state>;
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&mdss_dsi0_out>;
++			};
++		};
++	};
++};
++
++&mdss_dsi0_phy {
++	status = "okay";
++	vdds-supply = <&vreg_l1a_0p875>;
++};
++
++&mdss_dsi0_out {
++	remote-endpoint = <&panel_in>;
++	data-lanes = <0 1 2 3>;
++};
++
++&ibb {
++	regulator-min-microvolt = <4600000>;
++	regulator-max-microvolt = <6000000>;
++	regulator-min-microamp = <800000>;
++	regulator-max-microamp = <800000>;
++};
++
++&adreno_gpu {
++	status = "okay";
++
++	zap-shader {
++		memory-region = <&zap_shader_region>;
++		firmware-name = "qcom/msm8998/xiaomi/a540_zap.mbn";
++	};
++
++	opp-table {
++		/delete-node/ opp-710000097;
++		/delete-node/ opp-670000048;
++		/delete-node/ opp-596000097;
++		/delete-node/ opp-515000097;
++	};
++};
++
++&adreno_smmu {
++	status = "okay";
++};
++
++&pm8005_s1 {
++	regulator-min-microvolt = <988000>;
++};
++
++/* Keep bootloader splash SID0 SMMU stream untouched so cont_splash never faults */
++&mdss {
++	/delete-property/ iommus;
++};
+diff --git a/arch/arm64/boot/dts/qcom/msm8998.dtsi b/arch/arm64/boot/dts/qcom/msm8998.dtsi
+index 2724c71db..9e2ca4e71 100644
+--- a/arch/arm64/boot/dts/qcom/msm8998.dtsi
++++ b/arch/arm64/boot/dts/qcom/msm8998.dtsi
+@@ -3180,8 +3180,21 @@ venus: video-codec@cc00000 {
+ 			clocks = <&mmcc VIDEO_CORE_CLK>,
+ 				 <&mmcc VIDEO_AHB_CLK>,
+ 				 <&mmcc VIDEO_AXI_CLK>,
+-				 <&mmcc VIDEO_MAXI_CLK>;
+-			clock-names = "core", "iface", "bus", "mbus";
++				 <&mmcc VIDEO_MAXI_CLK>,
++				 <&gcc GCC_MMSS_SYS_NOC_AXI_CLK>,
++				 <&gcc GCC_MMSS_NOC_CFG_AHB_CLK>,
++				 <&gcc GCC_MMSS_QM_AHB_CLK>,
++				 <&gcc GCC_MMSS_QM_CORE_CLK>,
++				 <&gcc GCC_MSS_SNOC_AXI_CLK>,
++				 <&gcc GCC_MSS_MNOC_BIMC_AXI_CLK>,
++				 <&mmcc MNOC_AHB_CLK>,
++				 <&mmcc MNOC_MAXI_CLK>,
++				 <&mmcc BIMC_SMMU_AHB_CLK>,
++				 <&mmcc BIMC_SMMU_AXI_CLK>;
++			clock-names = "core", "iface", "bus", "mbus",
++				      "sys_noc_axi", "noc_cfg_ahb", "qm_ahb", "qm_core",
++				      "mss_snoc_axi", "mss_mnoc_bimc_axi",
++				      "mnoc_ahb", "mnoc_maxi", "smmu_ahb", "smmu_axi";
+ 			iommus = <&mmss_smmu 0x400>,
+ 				 <&mmss_smmu 0x401>,
+ 				 <&mmss_smmu 0x40a>,
+diff --git a/drivers/clk/qcom/gcc-msm8998.c b/drivers/clk/qcom/gcc-msm8998.c
+index 75579ce07..ea4539e7c 100644
+--- a/drivers/clk/qcom/gcc-msm8998.c
++++ b/drivers/clk/qcom/gcc-msm8998.c
+@@ -2955,7 +2955,6 @@ static struct clk_branch gcc_mss_q6_bimc_axi_clk = {
+ 		.enable_mask = BIT(0),
+ 		.hw.init = &(struct clk_init_data) {
+ 			.name = "gcc_mss_q6_bimc_axi_clk",
+-			.flags = CLK_IS_CRITICAL,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+index 4b5a4edd0..f7d35e3ae 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+@@ -331,18 +331,18 @@ int adreno_fault_handler(struct msm_gpu *gpu, unsigned long iova, int flags,
+ 			scratch[0], scratch[1], scratch[2], scratch[3]);
+ 
+ 	if (do_devcoredump) {
+-		struct msm_gpu_fault_info fault_info = {};
++		/* struct msm_gpu_fault_info fault_info = {}; */
+ 
+ 		/* Turn off the hangcheck timer to keep it from bothering us */
+ 		timer_delete(&gpu->hangcheck_timer);
+ 
+-		fault_info.ttbr0 = info->ttbr0;
++		/* fault_info.ttbr0 = info->ttbr0;
+ 		fault_info.iova  = iova;
+ 		fault_info.flags = flags;
+ 		fault_info.type  = type;
+ 		fault_info.block = block;
+ 
+-		msm_gpu_fault_crashstate_capture(gpu, &fault_info);
++		msm_gpu_fault_crashstate_capture(gpu, &fault_info); */
+ 	}
+ 
+ 	return 0;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_3_0_msm8998.h b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_3_0_msm8998.h
+index f91220496..1e5919657 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_3_0_msm8998.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_3_0_msm8998.h
+@@ -42,24 +42,24 @@ static const struct dpu_ctl_cfg msm8998_ctl[] = {
+ 		.name = "ctl_0", .id = CTL_0,
+ 		.base = 0x1000, .len = 0x94,
+ 		.features = BIT(DPU_CTL_SPLIT_DISPLAY),
+-		.intr_start = DPU_IRQ_IDX(MDP_SSPP_TOP0_INTR2, 9),
++		.intr_start = 0, /* DPU 3.0 has no CTL_START irq in INTR2 */
+ 	}, {
+ 		.name = "ctl_1", .id = CTL_1,
+ 		.base = 0x1200, .len = 0x94,
+-		.intr_start = DPU_IRQ_IDX(MDP_SSPP_TOP0_INTR2, 10),
++		.intr_start = 0, /* DPU 3.0 has no CTL_START irq in INTR2 */
+ 	}, {
+ 		.name = "ctl_2", .id = CTL_2,
+ 		.base = 0x1400, .len = 0x94,
+ 		.features = BIT(DPU_CTL_SPLIT_DISPLAY),
+-		.intr_start = DPU_IRQ_IDX(MDP_SSPP_TOP0_INTR2, 11),
++		.intr_start = 0, /* DPU 3.0 has no CTL_START irq in INTR2 */
+ 	}, {
+ 		.name = "ctl_3", .id = CTL_3,
+ 		.base = 0x1600, .len = 0x94,
+-		.intr_start = DPU_IRQ_IDX(MDP_SSPP_TOP0_INTR2, 12),
++		.intr_start = 0, /* DPU 3.0 has no CTL_START irq in INTR2 */
+ 	}, {
+ 		.name = "ctl_4", .id = CTL_4,
+ 		.base = 0x1800, .len = 0x94,
+-		.intr_start = DPU_IRQ_IDX(MDP_SSPP_TOP0_INTR2, 13),
++		.intr_start = 0, /* DPU 3.0 has no CTL_START irq in INTR2 */
+ 	},
+ };
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 2f8156051..0a52b7c52 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1107,7 +1107,11 @@ static void dpu_crtc_reset(struct drm_crtc *crtc)
+  */
+ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
+ {
+-	struct dpu_crtc_state *cstate, *old_cstate = to_dpu_crtc_state(crtc->state);
++	struct dpu_crtc_state *cstate, *old_cstate;
++
++	if (!crtc || !crtc->state)
++		return NULL;
++	old_cstate = to_dpu_crtc_state(crtc->state);
+ 
+ 	cstate = kmemdup(old_cstate, sizeof(*old_cstate), GFP_KERNEL);
+ 	if (!cstate) {
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 4e5a8ecd3..754a1caca 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -392,6 +392,7 @@ static int dpu_kms_global_obj_init(struct dpu_kms *dpu_kms)
+ 	drm_atomic_private_obj_init(dpu_kms->dev, &dpu_kms->global_state,
+ 				    &state->base,
+ 				    &dpu_kms_global_state_funcs);
++	dpu_kms->global_obj_inited = true;
+ 
+ 	state->rm = &dpu_kms->rm;
+ 
+@@ -400,7 +401,10 @@ static int dpu_kms_global_obj_init(struct dpu_kms *dpu_kms)
+ 
+ static void dpu_kms_global_obj_fini(struct dpu_kms *dpu_kms)
+ {
++	if (!dpu_kms->global_obj_inited)
++		return;
+ 	drm_atomic_private_obj_fini(&dpu_kms->global_state);
++	dpu_kms->global_obj_inited = false;
+ }
+ 
+ static int dpu_kms_parse_data_bus_icc_path(struct dpu_kms *dpu_kms)
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
+index 993cf512f..03a73699e 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
+@@ -78,6 +78,7 @@ struct dpu_kms {
+ 	 * dpu_kms_global_get_state()
+ 	 */
+ 	struct drm_private_obj global_state;
++	bool global_obj_inited;
+ 
+ 	struct dpu_rm rm;
+ 
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+index 4ea681130..90fff0c87 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+@@ -687,9 +687,19 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
+ 		return ret;
+ 
+ 	ret = pm_clk_add(dev, "iface");
++	ret = pm_clk_add(dev, "mnoc");
+ 	if (ret < 0)
+ 		return dev_err_probe(dev, ret, "Unable to get iface clk\n");
+ 
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "phy pm get failed\n");
++	ret = regulator_bulk_enable(phy->cfg->num_regulators, phy->supplies);
++	if (ret < 0) {
++		pm_runtime_put(dev);
++		return dev_err_probe(dev, ret, "phy reg enable failed\n");
++	}
++
+ 	if (phy->cfg->ops.pll_init) {
+ 		ret = phy->cfg->ops.pll_init(phy);
+ 		if (ret)
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
+index ed482fc3b..46800f3f6 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
+@@ -510,6 +510,10 @@ static int dsi_10nm_pll_restore_state(struct msm_dsi_phy *phy)
+ 	val |= cached->pll_mux;
+ 	writel(val, phy_base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+ 
++	if (pll_10nm->vco_current_rate < phy->cfg->min_pll_rate)
++		pll_10nm->vco_current_rate = phy->cfg->min_pll_rate;
++
++	dsi_pll_enable_pll_bias(pll_10nm);
+ 	ret = dsi_pll_10nm_vco_set_rate(phy->vco_hw,
+ 			pll_10nm->vco_current_rate,
+ 			VCO_REF_CLK_RATE);
+@@ -519,6 +523,17 @@ static int dsi_10nm_pll_restore_state(struct msm_dsi_phy *phy)
+ 		return ret;
+ 	}
+ 
++	writel(0x01, phy->base + REG_DSI_10nm_PHY_CMN_PLL_CNTRL);
++	wmb();
++	ret = dsi_pll_10nm_lock_status(pll_10nm);
++	if (ret)
++		return ret;
++
++	pll_10nm->phy->pll_on = true;
++	dsi_pll_enable_global_clk(pll_10nm);
++	writel(0x01, phy->base + REG_DSI_10nm_PHY_CMN_RBUF_CTRL);
++	wmb();
++
+ 	DBG("DSI PLL%d", pll_10nm->phy->id);
+ 
+ 	return 0;
+@@ -705,7 +720,8 @@ static int dsi_pll_10nm_init(struct msm_dsi_phy *phy)
+ 	 * Store also proper vco_current_rate, because its value will be used in
+ 	 * dsi_10nm_pll_restore_state().
+ 	 */
+-	if (!dsi_pll_10nm_vco_recalc_rate(&pll_10nm->clk_hw, VCO_REF_CLK_RATE))
++	pll_10nm->vco_current_rate = dsi_pll_10nm_vco_recalc_rate(&pll_10nm->clk_hw, VCO_REF_CLK_RATE);
++	if (pll_10nm->vco_current_rate < pll_10nm->phy->cfg->min_pll_rate)
+ 		pll_10nm->vco_current_rate = pll_10nm->phy->cfg->min_pll_rate;
+ 
+ 	return 0;
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index 6e5e94f5c..27d83ba11 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -20,6 +20,7 @@
+ #include "msm_gem.h"
+ #include "msm_kms.h"
+ #include "msm_mmu.h"
++#include <drm/drm_mm.h>
+ 
+ static const struct drm_mode_config_funcs mode_config_funcs = {
+ 	.fb_create = msm_framebuffer_create,
+@@ -211,6 +212,18 @@ struct drm_gpuvm *msm_kms_init_vm(struct drm_device *dev, struct device *mdss_de
+ 		return vm;
+ 	}
+ 
++	/* Splash identity mapping was installed after domain attach in msm_iommu_new */
++	{
++		static struct drm_mm_node splash_mm_node;
++		int rret;
++
++		memset(&splash_mm_node, 0, sizeof(splash_mm_node));
++		splash_mm_node.start = 0x9d400000;
++		splash_mm_node.size = 0x2400000;
++		rret = drm_mm_reserve_node(&to_msm_vm(vm)->mm, &splash_mm_node);
++		pr_info("msm_kms: splash mm reserved in mdp_kms VM, reserve=%d\n", rret);
++	}
++
+ 	msm_mmu_set_fault_handler(to_msm_vm(vm)->mmu, kms, msm_kms_fault_handler);
+ 
+ 	return vm;
+diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+index 2d0e3e784..79d9ff4bb 100644
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -510,6 +510,12 @@ static int mdss_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, mdss);
+ 
++	ret = pm_runtime_resume_and_get(&pdev->dev);
++	if (ret < 0) {
++		pm_runtime_disable(&pdev->dev);
++		return ret;
++	}
++
+ 	/*
+ 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
+ 	 * level parent: MDSS, and children: MDP5/DPU, DSI, HDMI, eDP etc.
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu.c b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+index 4ced4b5be..a73fe159f 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+@@ -840,6 +840,22 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
+ 
+ 	domain->geometry.force_aperture = true;
+ 
++	/* Pre-populate bootloader splash identity mappings in page tables before
++	 * writing TTBR0/SCTLR to the context bank, so active display DMA never sees
++	 * an empty page table during domain attach (zero fault window).
++	 */
++	if (of_device_is_compatible(dev->of_node, "qcom,msm8998-mdss") &&
++	    !(pgtbl_cfg.quirks & IO_PGTABLE_QUIRK_ARM_TTBR1)) {
++		size_t mapped = 0;
++		int mret;
++
++		mret = pgtbl_ops->map_pages(pgtbl_ops, 0x9d400000UL, 0x9d400000ULL,
++					   0x200000, 18, IOMMU_READ | IOMMU_WRITE,
++					   GFP_KERNEL, &mapped);
++		pr_info("arm-smmu: pre-splash mapped for %s (mret=%d mapped=%zu)\n",
++			dev_name(dev), mret, mapped);
++	}
++
+ 	/* Initialise the context bank with our page table cfg */
+ 	arm_smmu_init_context_bank(smmu_domain, &pgtbl_cfg);
+ 	arm_smmu_write_context_bank(smmu, cfg->cbndx);
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index abf959b8f..89e586097 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -495,10 +495,20 @@ static int venus_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_of_depopulate;
+ 
+-	ret = pm_runtime_put_sync(dev);
+-	if (ret) {
+-		pm_runtime_get_noresume(dev);
+-		goto err_of_depopulate;
++	if (of_device_is_compatible(dev->of_node, "qcom,msm8998-venus")) {
++		/*
++		 * msm8998: hold the runtime-PM reference forever.  If the core
++		 * device is allowed to suspend, genpd powers off the video_top
++		 * domain and resets the Venus wrapper/CPU registers, after which
++		 * the firmware never answers HFI commands.  TZ does not really
++		 * power-collapse this core anyway, so keeping it active is correct.
++		 */
++	} else {
++		ret = pm_runtime_put_sync(dev);
++		if (ret) {
++			pm_runtime_get_noresume(dev);
++			goto err_of_depopulate;
++		}
+ 	}
+ 
+ 	venus_dbgfs_init(core);
+@@ -574,12 +584,20 @@ static void venus_core_shutdown(struct platform_device *pdev)
+ 	pm_runtime_put_sync(core->dev);
+ }
+ 
++static bool venus_kept_on;
++
+ static __maybe_unused int venus_runtime_suspend(struct device *dev)
+ {
+ 	struct venus_core *core = dev_get_drvdata(dev);
+ 	const struct venus_pm_ops *pm_ops = core->pm_ops;
+ 	int ret;
+ 
++	/* never suspend on msm8998: TZ does not really power collapse it */
++	if (of_device_is_compatible(core->dev->of_node, "qcom,msm8998-venus")) {
++		venus_kept_on = true;
++		return 0;
++	}
++
+ 	ret = hfi_core_suspend(core);
+ 	if (ret)
+ 		return ret;
+@@ -635,6 +653,11 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
+ 	const struct venus_pm_ops *pm_ops = core->pm_ops;
+ 	int ret;
+ 
++	/* never suspend on msm8998: after the first put it stays powered */
++	if (of_device_is_compatible(core->dev->of_node, "qcom,msm8998-venus") &&
++	    venus_kept_on)
++		return 0;
++
+ 	ret = icc_set_bw(core->video_path, kbps_to_icc(20000), 0);
+ 	if (ret)
+ 		return ret;
+@@ -745,8 +768,11 @@ static const struct venus_resources msm8998_res = {
+ 	.freq_tbl_size = ARRAY_SIZE(msm8998_freq_table),
+ 	.reg_tbl = msm8998_reg_preset,
+ 	.reg_tbl_size = ARRAY_SIZE(msm8998_reg_preset),
+-	.clks = { "core", "iface", "bus", "mbus" },
+-	.clks_num = 4,
++	.clks = { "core", "iface", "bus", "mbus",
++		  "sys_noc_axi", "noc_cfg_ahb", "qm_ahb", "qm_core",
++		  "mss_snoc_axi", "mss_mnoc_bimc_axi",
++		  "mnoc_ahb", "mnoc_maxi", "smmu_ahb", "smmu_axi" },
++	.clks_num = 14,
+ 	.vcodec0_clks = { "core" },
+ 	.vcodec1_clks = { "core" },
+ 	.vcodec_clks_num = 1,
+@@ -756,7 +782,7 @@ static const struct venus_resources msm8998_res = {
+ 	.vmem_size = 0,
+ 	.vmem_addr = 0,
+ 	.dma_mask = 0xddc00000 - 1,
+-	.fwname = "qcom/venus-4.4/venus.mbn",
++	.fwname = "qcom/venus-4.4/venus.mdt",
+ };
+ 
+ static const struct freq_tbl sdm660_freq_table[] = {
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 7506f5d0f..bf816fbd7 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -23,7 +23,7 @@
+ #define VDBGH	"VenusHigh: "
+ #define VDBGFW	"VenusFW  : "
+ 
+-#define VIDC_CLKS_NUM_MAX		4
++#define VIDC_CLKS_NUM_MAX		16
+ #define VIDC_VCODEC_CLKS_NUM_MAX	2
+ #define VIDC_RESETS_NUM_MAX		2
+ #define VIDC_MAX_HIER_CODING_LAYER 6
+diff --git a/drivers/media/platform/qcom/venus/hfi_cmds.c b/drivers/media/platform/qcom/venus/hfi_cmds.c
+index 3ae063094..b4e8faf13 100644
+--- a/drivers/media/platform/qcom/venus/hfi_cmds.c
++++ b/drivers/media/platform/qcom/venus/hfi_cmds.c
+@@ -281,6 +281,10 @@ int pkt_session_etb_decoder(struct hfi_session_empty_buffer_compressed_pkt *pkt,
+ 	pkt->input_tag = in_frame->clnt_data;
+ 	pkt->packet_buffer = in_frame->device_addr;
+ 
++	pr_info("VETB: buf=%pad len=%u filled=%u off=%u flags=%x tag=%u sid=%x\n",
++		&pkt->packet_buffer, pkt->alloc_len, pkt->filled_len,
++		pkt->offset, pkt->flags, pkt->input_tag, pkt->shdr.session_id);
++
+ 	return 0;
+ }
+ 
+@@ -1177,6 +1181,13 @@ pkt_session_set_property_3xx(struct hfi_session_set_property_pkt *pkt,
+ 	case HFI_PROPERTY_PARAM_VDEC_CONTINUE_DATA_TRANSFER:
+ 		/* for 3xx fw version session_continue is used */
+ 		break;
++	case HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8: {
++		struct hfi_h264_8x8_transform *in = pdata, *tm = prop_data;
++
++		tm->enable_type = in->enable_type;
++		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*tm);
++		break;
++	}
+ 	default:
+ 		ret = pkt_session_set_property_1x(pkt, cookie, ptype, pdata);
+ 		break;
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+index d3da35f67..58f46c993 100644
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/of.h>
+ #include <linux/device.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/interrupt.h>
+@@ -403,6 +404,24 @@ static int venus_iface_cmdq_write_nolock(struct venus_hfi_device *hdev,
+ 	cmd_packet = (struct hfi_pkt_hdr *)pkt;
+ 	hdev->last_packet_type = cmd_packet->pkt_type;
+ 
++	{
++		struct iface_queue *mq = &hdev->queues[IFACEQ_MSG_IDX];
++		u32 st = readl(hdev->core->wrapper_base + WRAPPER_INTR_STATUS);
++		u32 cc = readl(hdev->core->wrapper_base + WRAPPER_CLOCK_CONFIG);
++		u32 ccc = readl(hdev->core->wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
++		u32 ha = readl(hdev->core->wrapper_base + WRAPPER_CPU_AXI_HALT);
++		u32 hs = readl(hdev->core->wrapper_base + WRAPPER_CPU_AXI_HALT_STATUS);
++		u32 vp = readl(hdev->core->wrapper_base + WRAPPER_VDEC_VCODEC_POWER_CONTROL);
++		u32 a0 = readl(hdev->core->cpu_cs_base + CPU_CS_SCIACMDARG0);
++		u32 a3 = readl(hdev->core->cpu_cs_base + CPU_CS_SCIACMDARG3);
++		struct hfi_sfr *sfr = hdev->sfr.kva;
++
++		dev_info(dev, "VQ: t=%x mwr=%u mrd=%u ist=%x cc=%x ccc=%x ha=%x hs=%x vp=%x a0=%x a3=%x sfr=[%s]\n",
++			 cmd_packet->pkt_type, mq->qhdr->write_idx,
++			 mq->qhdr->read_idx, st, cc, ccc, ha, hs, vp, a0, a3,
++			 (const char *)(sfr ? sfr->data : (u8 *)"-"));
++	}
++
+ 	queue = &hdev->queues[IFACEQ_CMD_IDX];
+ 
+ 	ret = venus_write_queue(hdev, queue, pkt, &rx_req);
+@@ -536,6 +555,14 @@ static int venus_run(struct venus_hfi_device *hdev)
+ 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
+ 	int ret;
+ 
++	/*
++	 * The bootloader/TZ can leave the video clock gating configured; any
++	 * video register access then stalls the interconnect.  Android's vidc
++	 * driver clears the same bits in its clock-enable path.
++	 */
++	writel(0, hdev->core->wrapper_base + WRAPPER_CLOCK_CONFIG);
++	writel(0, hdev->core->wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
++
+ 	/*
+ 	 * Re-program all of the registers that get reset as a result of
+ 	 * regulator_disable() and _enable()
+@@ -557,6 +584,8 @@ static int venus_run(struct venus_hfi_device *hdev)
+ 
+ 	venus_hwversion(hdev);
+ 
++	usleep_range(5000, 6000);
++
+ 	return 0;
+ }
+ 
+@@ -654,9 +683,16 @@ static int venus_power_off(struct venus_hfi_device *hdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = venus_halt_axi(hdev);
+-	if (ret)
+-		return ret;
++	/*
++	 * msm8998: the TZ remote-state call reports success without a real
++	 * power collapse, so the AXI halt set here would survive the next
++	 * power-on and freeze the firmware for good.
++	 */
++	if (!of_device_is_compatible(hdev->core->dev->of_node, "qcom,msm8998-venus")) {
++		ret = venus_halt_axi(hdev);
++		if (ret)
++			return ret;
++	}
+ 
+ 	hdev->power_enabled = false;
+ 
+@@ -849,6 +885,7 @@ static int venus_interface_queues_init(struct venus_hfi_device *hdev)
+ 		hdev->sfr = desc;
+ 		sfr = hdev->sfr.kva;
+ 		sfr->buf_size = ALIGNED_SFR_SIZE;
++		memset(sfr->data, 0, ALIGNED_SFR_SIZE - sizeof(*sfr));
+ 	}
+ 
+ 	/* ensure table and queue header structs are settled in memory */
+diff --git a/drivers/media/platform/qcom/venus/pm_helpers.c b/drivers/media/platform/qcom/venus/pm_helpers.c
+index f0269524a..a1b65b703 100644
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -364,14 +364,14 @@ static int vdec_power_v3(struct device *dev, int on)
+ 	struct venus_core *core = dev_get_drvdata(dev);
+ 	int ret = 0;
+ 
+-	vcodec_control_v3(core, VIDC_SESSION_TYPE_DEC, true);
+-
+-	if (on == POWER_ON)
++	if (on == POWER_ON) {
++		vcodec_control_v3(core, VIDC_SESSION_TYPE_DEC, true);
+ 		ret = vcodec_clks_enable(core, core->vcodec0_clks);
+-	else
++		/* msm8998: leave the power control at 0 (keep the core on) */
++	} else {
+ 		vcodec_clks_disable(core, core->vcodec0_clks);
+-
+-	vcodec_control_v3(core, VIDC_SESSION_TYPE_DEC, false);
++		vcodec_control_v3(core, VIDC_SESSION_TYPE_DEC, false);
++	}
+ 
+ 	return ret;
+ }
+@@ -391,12 +391,13 @@ static int venc_power_v3(struct device *dev, int on)
+ 
+ 	vcodec_control_v3(core, VIDC_SESSION_TYPE_ENC, true);
+ 
+-	if (on == POWER_ON)
++	if (on == POWER_ON) {
+ 		ret = vcodec_clks_enable(core, core->vcodec1_clks);
+-	else
++		/* msm8998: leave the power control at 0 (keep the encoder on) */
++	} else {
+ 		vcodec_clks_disable(core, core->vcodec1_clks);
+-
+-	vcodec_control_v3(core, VIDC_SESSION_TYPE_ENC, false);
++		vcodec_control_v3(core, VIDC_SESSION_TYPE_ENC, false);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index 55c27345b..0e5d43b9b 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -251,6 +251,20 @@ static int vdec_check_src_change(struct venus_inst *inst)
+ {
+ 	int ret;
+ 
++	/*
++	 * msm8998: the firmware needs a few ms to decode the first header
++	 * before it reports the resolution.  A fast client (ffmpeg) polls
++	 * G_FMT and queues every packet in the meantime; wait for the event
++	 * here instead of failing so it cannot race ahead and give up.
++	 */
++	if (inst->streamon_out && inst->codec_state == VENUS_DEC_STATE_INIT &&
++	    !inst->reconfig) {
++		ret = wait_event_timeout(inst->reconf_wait, inst->reconfig,
++					 msecs_to_jiffies(500));
++		if (!ret)
++			return -EINVAL;
++	}
++
+ 	if (inst->subscriptions & V4L2_EVENT_SOURCE_CHANGE &&
+ 	    inst->codec_state == VENUS_DEC_STATE_INIT &&
+ 	    !inst->reconfig)
+@@ -639,6 +653,14 @@ static int vdec_pm_put(struct venus_inst *inst, bool autosuspend)
+ 	struct device *dev = core->dev_dec;
+ 	int ret;
+ 
++	/*
++	 * msm8998: keep the video subcore powered; powering it down after the
++	 * first session makes the firmware accept but never decode the next
++	 * session.
++	 */
++	if (of_device_is_compatible(core->dev->of_node, "qcom,msm8998-venus"))
++		return 0;
++
+ 	mutex_lock(&core->pm_lock);
+ 
+ 	if (autosuspend)
+diff --git a/drivers/media/platform/qcom/venus/venc.c b/drivers/media/platform/qcom/venus/venc.c
+index fba07557a..5806e220f 100644
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -618,6 +618,10 @@ static int venc_pm_put(struct venus_inst *inst, bool autosuspend)
+ 	struct device *dev = core->dev_enc;
+ 	int ret;
+ 
++	/* msm8998: keep the encoder subcore powered (same as vdec) */
++	if (of_device_is_compatible(core->dev->of_node, "qcom,msm8998-venus"))
++		return 0;
++
+ 	mutex_lock(&core->pm_lock);
+ 
+ 	if (autosuspend)
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index b32a2597d..9ba3ccfd1 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -75,3 +75,4 @@ obj-$(CONFIG_MCHP_LAN966X_PCI)	+= lan966x-pci.o
+ obj-y				+= keba/
+ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
++obj-y += mi6_watchdog.o
+diff --git a/drivers/net/wireless/ath/ath10k/core.c b/drivers/net/wireless/ath/ath10k/core.c
+index 6f78f1752..16ea6d60d 100644
+--- a/drivers/net/wireless/ath/ath10k/core.c
++++ b/drivers/net/wireless/ath/ath10k/core.c
+@@ -2610,6 +2610,16 @@ static void ath10k_core_restart(struct work_struct *work)
+ 		ar->state = ATH10K_STATE_RESTARTING;
+ 		ath10k_halt(ar);
+ 		ath10k_scan_finish(ar);
++		if (ar->hw_params.hw_restart_disconnect) {
++			struct ath10k_vif *arvif;
++
++			list_for_each_entry(arvif, &ar->arvifs, list) {
++				if (arvif->is_up &&
++				    arvif->vdev_type == WMI_VDEV_TYPE_STA)
++					ieee80211_hw_restart_disconnect(arvif->vif);
++			}
++		}
++
+ 		ieee80211_restart_hw(ar->hw);
+ 		break;
+ 	case ATH10K_STATE_OFF:
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+index 154ac7a70..fde87ef16 100644
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -325,6 +325,13 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
+ 	if (ret)
+ 		return ret;
+ 
++	/* WCN3990 does not emit a security indication for pairwise deletion.
++	 * The removal command was still sent; new installations keep the wait.
++	 */
++	if (cmd == DISABLE_KEY && !(flags & WMI_KEY_GROUP) &&
++	    ar->hw_rev == ATH10K_HW_WCN3990)
++		return 0;
++
+ 	time_left = wait_for_completion_timeout(&ar->install_key_done, 3 * HZ);
+ 	if (time_left == 0)
+ 		return -ETIMEDOUT;
+@@ -8156,7 +8163,6 @@ static void ath10k_reconfig_complete(struct ieee80211_hw *hw,
+ 				     enum ieee80211_reconfig_type reconfig_type)
+ {
+ 	struct ath10k *ar = hw->priv;
+-	struct ath10k_vif *arvif;
+ 
+ 	if (reconfig_type != IEEE80211_RECONFIG_TYPE_RESTART)
+ 		return;
+@@ -8176,12 +8182,7 @@ static void ath10k_reconfig_complete(struct ieee80211_hw *hw,
+ 		atomic_set(&ar->fail_cont_count, 0);
+ 		atomic_set(&ar->pending_recovery, 0);
+ 
+-		if (ar->hw_params.hw_restart_disconnect) {
+-			list_for_each_entry(arvif, &ar->arvifs, list) {
+-				if (arvif->is_up && arvif->vdev_type == WMI_VDEV_TYPE_STA)
+-					ieee80211_hw_restart_disconnect(arvif->vif);
+-				}
+-		}
++
+ 	}
+ 
+ 	mutex_unlock(&ar->conf_mutex);
+diff --git a/init/Makefile b/init/Makefile
+index d6f75d890..8351bd173 100644
+--- a/init/Makefile
++++ b/init/Makefile
+@@ -60,3 +60,4 @@ include/generated/utsversion.h: FORCE
+ 
+ $(obj)/version-timestamp.o: include/generated/utsversion.h
+ CFLAGS_version-timestamp.o := -include include/generated/utsversion.h
++obj-y += mi6_boot_guard.o

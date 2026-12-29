@@ -1,0 +1,10 @@
+[Unit]
+Description=Start Mi6 WiFi 75s after boot (avoid MPSS boot window)
+
+[Timer]
+OnBootSec=75
+AccuracySec=1s
+Unit=mi6-wifi.service
+
+[Install]
+WantedBy=timers.target

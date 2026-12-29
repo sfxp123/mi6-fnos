@@ -1,0 +1,440 @@
+小米6 (sagit / msm8998) 6.18 内核 —— venus 硬解攻关归档
+归档时间：2026-12-26 03:40 (Asia/Shanghai)
+设备序列号：9b99c8a5   内核：6.18.0-mi6-618   rootfs: /dev/sda17 → /data，fnOS 根在 /data/opt/fnos-native
+
+============================================================
+一、当前结论（已验证的事实）
+============================================================
+1. venus probe 已成功，不再是挂死状态：
+   - 根因 A：bootloader/TZ 遗留的 WRAPPER_CLOCK_CONFIG(0xe0000+0x04) 与
+     WRAPPER_CPU_CLOCK_CONFIG(0xe0000+0x2000) 未清零，任何 venus 寄存器访问都会挂总线 → -5/-110。
+     修复：venus_run() 里先 writel(0) 到这两个寄存器（对齐 Android __prepare_enable_clks）。
+   - 根因 B：msm8998_res 缺 NoC/SMMU 时钟与 CP 地址范围。
+     修复：clks 扩到 14 项 + cp_start/cp_size/cp_nonpixel 范围。
+   - 结果：boot_core 首次拿到 ARG0=0x101，probe ok，注册 /dev/video0(encoder)、/dev/video1(decoder)，中断 114。
+
+2. 卡点精确定位（v87–v92 取证，2026-12-26 04:10）
+   - 结论：**固件根本没读到 SESSION_INIT 命令**，不是"读了不回"。
+     cmdq 索引单位是 dword。SESSION_INIT 写下后：cmdq wr=31/42，rd 恒为 20/26
+     （= 只消费了 SYS_INIT 2dw + 若干 SET_PROPERTY 18dw），超时 5s 后 rd 一动不动。
+     msgq rd==wr（无未读消息），isr 计数恒为 3（期间零中断）。
+   - 固件 debug 队列（IFACEQ_DBG_IDX=2）取证成功：rd=0 wr=91~114，固件只吐了版本横幅：
+     QC_IMAGE_VERSION_STRING=VIDEO.VE.4.4-00051 / IMAGE_VARIANT=PROD /
+     BUILD_TIME Dec 12 2018 / 以及（开假 OCMEM 时）"HostDriver:Setting OCMEM region"。
+     之后固件再无任何日志 → 它停在 SYS_INIT 之后、SessionInit 逻辑之前。
+   - 因此在 msm8998 上主机端会话参数（domain=2/codec=2）与固件期望一致这一项**无关**，
+     问题在更早的 HFI 握手/唤醒环节。
+   - 已排除：
+     * 固件未启动（ARG0=0x101 INIT_STATUS 已应答；SYS_INIT 消息 type=0x20001 size=3004 已收到）
+     * OCMEM/假 vmem（v92 关闭 v83 的 venus_test_vmem_addr hack 后行为完全相同，仅少一条日志）
+     * 子核 GDSC 关闭（v86 保持开后仍卡）
+     * 消息队列/中断位（msgq 无积压，INTRST=0、isr=3）
+   - 反汇编固件（venus.b02，基址 0xf500000，objdump -b binary -m arm）已定位关键等待循环：
+     * 0xf504ca8: ldr r0,[pc,#-1588] → 0xe00e0000；ldr r4,[r0,#68] (=0x44 即 POWER_STATUS)；
+       tst r0_mask(sp+16=0x10), r4；beq 回自身 → 等 POWER_STATUS bit4 置位
+     * 0xf504d00: 写 0 到 0xe00e0004(WRAPPER_CLOCK_CONFIG) 与 0xe00e004c(VENC 电源控制)
+     * 0xf504d0c: 再等 POWER_STATUS bit5(0x20)=1 且 bit6(0x40)=0
+     * 打印串地址：0xf504d60=VPP wait on PowerOn，0xf504db0=SDE wait，0xf504dfc=CCE wait
+     观察值 PWRST=0x43(bit4=0) 或 0x53(bit4=1)，bit5 从未出现 → 这些等待循环是**可疑的下一层**，
+     但 v92 证明固件连这些打印都没吐出，说明它还卡在更前面。
+   - 下一步最强假设（未验证）：H2A 软件中断（CPU_IC_SOFTINT）没把主机命令"叫醒"固件。
+     venus_soft_int() 写 cpu_ic_base+CPU_IC_SOFTINT(BIT(H2A_SHIFT))，需确认
+     ①msm8998 DT 的 cpu-ic 区域是否正确映射；②该 bit 在 3xx 上是否会被固件当成命令到达信号；
+     ③固件是否只在被中断唤醒时才读 cmdq。
+
+3. v93–v95 追加取证（2026-12-26 04:25）
+   - v93（无条件软中断）：`[VINT] cmd written: rx_req=1 IC_SOFTINT=00008000 IC_CS=00000101`
+     → rx_req 本来就是 1，软中断一直在发；SOFTINT bit15 保持置位**从未被固件清掉**
+     → 固件已不在能响应中断的状态（真死，不是没叫醒）。
+   - v94（强行上电 subcore1）：`[VPOKE] pre sub0=00282001/80000220 sub1=00282001/80000220 PWRST=44`
+     → `post sub1=00282002/80000220 PWRST=54`；vdec 再开 sub0 后 PWRST=53。
+     结论：POWER_STATUS bit4 ← subcore1 上电，bit0/1/2 ← subcore0 状态，bit6 常置。
+     **即使 PWRST=0x53，固件仍然 rd=20 不读命令、dbgq 不增长** → POWER_STATUS 不是卡点。
+   - v95（venus_fw_debug=0xffffffff 全级别）：固件日志依然只有 4 行版本横幅
+     （QC_IMAGE_VERSION_STRING=VIDEO.VE.4.4-00051 / PROD / CRM / BUILD_TIME Dec 12 2018）。
+     连 "Venus332 Sync Reset Done"、"VPP/SDE/CCE wait on PowerOn" 都没出现
+     → 固件死在自家初始化极早期（横幅之后、sync reset 之前）。
+     副作用：全量日志让它进不了 idle，probe 报 `wait for cpu and video core idle fail (-110)`，
+     说明 pm_runtime_put 阶段的 suspend 依赖固件进 WFI，日志别全开。
+   - 因此"主机端到底少做了什么"才是核心问题：固件在拿到 SYS_INIT 后立刻开始自家 core bring-up，
+     很可能访问了此刻尚未通电/未开时钟的 VPP/SDE/CCE（此时只有 VIDEO_SUBCORE0_CLK 在 vdec open
+     时才使能，probe 阶段是关的）。外部 abort/AXI 挂死特征与"CPU 不 WFI、中断不响应、命令不读"完全吻合。
+
+4. v96–v101 追加（2026-12-26 04:45）
+   - v96（boot 前直写 GDSCR/CBCR + clk_prepare_enable 预上电）：PWRST 44→55，boot 正常，
+     但 gdsc 框架状态错乱（`video_subcore0 status stuck at 'off'` WARN），venus_dec/enc 注册失败，
+     /dev/video* 不出现 → **直写子核电源不可用**，正规做法必须走 genpd。
+   - v98（SFR + 属性消息取证）：SFR 为空（固件没写崩溃原因）；
+     固件发出的 0x2000a 消息解码为 num_properties=1, id=6, 数据是版本串 "41:VDEV.E.4.4-…"（无害）。
+   - ★关键校验：`venus.mbn` 的 3 个 PT_LOAD 段（off 0x188/0xE0A18/0x1E0F68，
+     paddr 0xF500000/0xF600000/0xF6A0000）与厂商 IMAGE__VENUS.B02/B03/B04 **逐字节一致**
+     → 拼装的固件镜像没问题，排除该怀疑。
+   - v99（boot_core 前清除 CPU_CS_SCIACMDARG3）：ARG3=0x05 是**固件首次 boot 后自己写的**；
+     清零后 probe 反而失败（无 /dev/video*）→ 该寄存器不要动。
+   - ★v101（给 venus 节点加 video-firmware 子节点 iommus=<&mmss_smmu 0x580/0x586>，
+     走非 TZ 启动 + 固件自带 IOMMU 域）：**modprobe 直接挂死整机**，
+     60s 后 boot guard 自动回 TWRP、模块已还原。说明本机 mmss_smmu 上没有 0x580/0x586
+     这两条固件上下文（或该 SID 属于另一个 SMMU 实例），非 TZ 路径在本机不可用。
+   - 现状总结：use_tz 路径 = 固件 SYS_INIT 后极早期死亡；非 TZ 路径 = 挂死。
+     已排除：固件镜像内容、OCMEM、电源状态位、软中断、子核 GDSC、消息队列/中断位。
+
+   - v102（加 module_param venus_fw_low_power_mode，modprobe 传 0 关闭固件低功耗）：
+     venus core 中断注册成功（irq 114），但 /dev/video* 完全没有 → dec/enc 侧上电/挂起路径
+     因低功耗关闭而失败。**该方向也不通**，已回退（参数保留，默认 true）。
+   - 结果：本轮（v87–v102）共 16 次 RAM 测试，把可能的"主机侧配置缺失"逐项排除，
+     卡点稳定复现为：**固件在 use_tz 启动后完成 SYS_INIT，随后在自家 core bring-up 里死掉**。
+
+============================================================
+二、下一步计划（按优先级）
+============================================================
+1. ★当前首选：拿 Android（LOS15）在同机上的 HFI 交互做对照（最直接、信息量最大）。
+   重点比对：SYS_INIT 之后 host 还发了哪些 HFI 命令/写入了哪些 wrapper 寄存器。
+   固件在 0xf5049d4 这个"core bring-up"函数里死掉，它内部先调 0xf50a2b8 / 0xf50bad0 /
+   0xf50a158 等子函数，第一个无界等待就在其中；用 objdump 逆这三支即可定位它等的寄存器。
+2. 试关固件低功耗：给 hfi_venus.c 加 module_param(venus_fw_low_power_mode,0)，
+   modprobe 时传 0，看固件是否不再进入需要 host 配合的 CLK_DN/电源塌陷握手。
+3. 核对 msm8998 的 mmss_smmu 是否真有 0x580/0x586 上下文（v101 挂死说明没有）；
+   若要重试非 TZ 路径，需先确认这两个 SID 属于哪个 SMMU 实例（可能是独立 video SMMU）。
+4. 若要把子核预上电，必须走 genpd（例如 probe 里对 vdec/venc 设备 pm_runtime_get_sync），
+   不能用 v96 的裸寄存器直写（会破坏 gdsc 状态跟踪）。
+4. 打通后清理：VTRACE/VSES/VPWR/VDMP/VMSG/VDBGQ/VPOKE/VINT 打印、TIMEOUT 回 1000ms、
+   venus_fw_debug 回 HFI_DEBUG_MSG_ERROR|FATAL、删除 isr/msg 计数与 subcore poke。
+5. 再转 GPU（历史线索：/tmp/mi6dev/gpu-v53smmu-182113）。
+6. WiFi/基带维持 v23 基线不动（MPSS 每 ~18s dog_hb 重启但自愈，属已知可接受项）。
+
+============================================================
+三、文件清单
+============================================================
+scripts/
+  v60_venus_patch.py      VTRACE 诊断补丁（pas_auth 前后寄存器 dump）
+  v61_venus_patch.py      早期 NoC 时钟 hack（已被 v78 取代）
+  v78_venus_patch.py      ★核心修复补丁（时钟/CP 范围/venus_run 清 CLOCK_CONFIG）
+  v86_venus_patch.py      vdec_power_v3 重写 + 子核 GDSCR / POWER_STATUS 打印
+  pack_v61.py             只替换 DTB 段的打包脚本
+  run_v78b_venus.py       测试运行器（含 /dev/video* 采集）
+  run_v86_venus.py        测试运行器（含 ffmpeg 硬解测试 + 三模块备份还原）
+  venus-src-snapshot.tar.gz  lima pmos VM 内 /tmp/k618/work 的 venus 驱动 + sagit.dts 源码快照
+modules/
+  venus-core-v78.ko  md5 452da9b518040030bb980e74e8be294b   （可用版本：probe 成功）
+  venus-dec-v78.ko   md5 1c28854b6cf6f83190267a38c7815d5b
+  venus-enc-v78.ko   md5 a9e42fff8672e27c07c7b555cddf8156
+  venus-core-v86.ko  md5 47fa226e612669210e05a93f3981bf62   （诊断版）
+  venus-core-v87.ko  md5 3075dd4b36af79d1251e0bf7fd37bc76   （队列/中断取证）
+  venus-core-v89.ko  md5 0e2b98d13ef47139d9ff883e584a458d   （fw_debug=0x3f）
+  venus-core-v90.ko  md5 f4c4b7bada82c3225462bf2e49cc3ff7   （+消息类型/dbgq 索引）
+  venus-core-v91.ko  md5 28bd2e945ec161be98948d92cb0b29a2   （+dbgq 文本 dump）
+  venus-core-v92.ko  md5 a84bebb22aa727412d142c3f6f40e7c6   （★最新：关假 OCMEM，dbgq 分段打印）
+  ※ venus-dec/enc 必须与 core 同批（genksyms CRC 会因 core.h 结构变化而不匹配）
+dtb/
+  v73venus.dtb   含 video-firmware { iommus = <&mmss_smmu 0x580>, <&mmss_smmu 0x586>; }
+  v77venus.dtb
+bootimg/
+  boot-fnos-v23wifi.img  sha256 f1585fd179eb639a5fe68949dabdfac89bef1ce5968079ecf5d022865a8698bd  ★WiFi 可用基线
+  boot-fnos-v53smmu.img  sha256 27a9b6bf29d142fad97c749bf6a8f1ee9d37c9b4e838241fc865f01cc3949f9b  venus 测试基线
+    cmdline: modprobe.blacklist=ipa,venus_core,qcom_pd_mapper,msm mi6_boot_guard.deadline_sec=150 bite_sec=10
+evidence/
+  v78b/  probe 成功现场（/dev/video0=encoder video1=decoder，中断 114 venus）
+  v86/   SESSION_INIT 超时现场（dmesg_after / dectest / runner.log / pstore）
+
+设备侧还原点（/data/opt/fnos-native/）：
+  venus-core.ko.clean  md5 dbbba9f62312020a6ba58697c34f18e5
+  venus-dec.ko.clean   md5 b2bdf58e8625a7500fd770f112ab9e46
+  venus-enc.ko.clean   md5 3f0f9403fa063e3699e2e44ca86470b7
+
+============================================================
+四、测试规程（每轮必守）
+============================================================
+- fastboot -s 9b99c8a5 boot <img>   纯 RAM 启动，不写 boot 分区
+- 失败自动回 TWRP 3.7.0_9-0（sha256 2da11f97372f9aac0156e57987067acd193242d3b220420e9f1ef30c0be73d89）
+- 不碰 recovery 分区、不碰 192.168.123.102:5555、不执行 adb kill-server
+- 测试完把 venus-core/dec/enc 三个 ko 还原为 .clean 基线
+
+============================================================
+五、★2026-12-26 09:37 硬解已跑通（根因与最终补丁）
+============================================================
+结论：卡点不在"固件自身 bring-up"，而在 pm_runtime 挂起路径把固件弄死。
+两处根因：
+ A) venus_halt_axi()：msm8998 的 TZ remote-state 调用返回 0 但**并没有真正掉电**，
+    于是 venus_halt_axi() 置上的 VBIF AXI halt 不会被任何上电复位清掉；
+    而固件还在跑（AXI 被掐死）→ cmdq rd 永远停在 20、不响应 softint、CPU 不 WFI。
+    （v114 已验证：resume 时 VBIF_AXI_HALT_CTRL0 读回 0x1）
+ B) venus_run() 在 resume 时对活着的固件重写 VIDC_CTRL_INIT；之后必须给固件
+    5ms 以上的唤醒窗口，否则紧随其后的 SESSION_INIT 会丢（v122 无延时=0 帧，
+    v123 加 usleep_range(5000,6000) 后立刻 20 帧 0 错误）。
+
+最终补丁（对 pristine upstream 三处，见 v122_venus_patch.py + v123 延时）：
+ core.c    msm8998_res：14 个时钟（含 sys_noc_axi/noc_cfg_ahb/qm_*/mss_*/mnoc_*/smmu_*）
+ core.h    VIDC_CLKS_NUM_MAX 16
+ hfi_venus.c
+   venus_run()：清零 WRAPPER_CLOCK_CONFIG / WRAPPER_CPU_CLOCK_CONFIG，
+                释放遗留 VBIF halt 与 WRAPPER_CPU_AXI_HALT，boot_core 后
+                usleep_range(5000,6000) + 轮询 INIT_IDLE_MSG 位最多 50ms
+   venus_power_off()：msm8998（compatible=qcom,msm8998-venus）跳过 venus_halt_axi()
+ 注意：14 时钟要求 DTB venus 节点也带这 14 个 clock-names
+       （测试用 boot-fnos-v72venus.img 里的 v72venus.dtb，sha256 2733da5a…）。
+
+实测（v125，boot-fnos-v72venus.img + venus-core-v124.ko）：
+  ffmpeg -c:v h264_v4l2m2m -i /tmp/t.h264 -f md5 -
+  → 20 packets read / 17 frames decoded / 0 decode errors
+  → MD5=a08f586b3ea7891e542882ed09566057   （软解同文件 a19af8be…，NV12 vs yuv420p 故不同）
+  → 首个 session 完全正常，dmesg 无 SFR/exception。
+
+遗留问题（下一步）：
+ * 同一启动内**第二次**打开解码器得到 0 帧（首个 session 之后固件进入 idle/PC，
+   再次唤醒后它会吐 "no valid instance(pkt session_id:ff, pkt:21001)" 并可能
+   SFR exception IP=0xbcbc FA=0xe59ff01c cause=0x10）。
+   现象定位：v118 日志；怀疑 session_destroy 与 firmware PC 状态冲突。
+   候选方向：第二次 resume 后重发 core-init（hfi_reinit 风格）／让 session_end
+   在 suspend 前完成／核对 hfi_session_destroy 对 3XX 固件的命令。
+ * 生产 boot.img 的 DTB 需要同步成 14 时钟版本，否则驱动 clk_get 失败。
+ * venus 模块目前部署在 /data/.../venus/（core=v124 5747ef92…，dec/enc=…final）。
+
+============================================================
+六、v114–v135 追加（2026-12-26 10:05）—— "能解但时好时坏"
+============================================================
+最终可用补丁（相对 pristine upstream，两组改动）：
+ core.c    msm8998_res 扩到 14 时钟；core.h VIDC_CLKS_NUM_MAX 16
+ hfi_venus.c
+   venus_run()          清零 WRAPPER_CLOCK_CONFIG / WRAPPER_CPU_CLOCK_CONFIG，
+                        释放遗留 VBIF halt（VBIF_AXI_HALT_CTRL0=0）与
+                        WRAPPER_CPU_AXI_HALT bit0，boot_core 后
+                        usleep_range(5000,6000)
+   venus_power_off()    msm8998 跳过 venus_halt_axi()（TZ 不会真正掉电，halt 无法复位）
+DTB venus 节点必须带这 14 个 clock-names（用 v72venus.dtb）。
+
+实测结论（重要）：
+ * 单次解码能否成功**不稳定**，同一 venus-core.ko（md5 935cea31…）有时
+   20 packets/20 frames/0 errors/MD5=a08f586b…，有时 20 packets/0 frames/0 errors
+   （ffmpeg 静默等 1s 后退出，dmesg 无任何 venus 报错）。
+ * 延时窗口很窄：venus_run 后 0ms→常失败；5ms→约一半成功；30ms→连续两次都 0 帧。
+   说明固件 CTRL_INIT 唤醒后有一个短窗口，host 必须在这个窗口内把 SESSION_INIT 发下去，
+   太晚它就回 idle 不再理会。
+ * 加大量 pr_err 的取证版（v129）两次解码都成功（20/20 帧）→ 失败与"命令之间间隔太短"
+   或"resume 后立刻写命令"这类时序高度相关，纯逻辑差异很小。
+ * 已排除/无效的方向：
+   - 第二次 session 才失败？不成立：正常版有时**第一次**就 0 帧。
+   - 禁止 msm8998 runtime suspend（venus_suspend_3xx 直接 return 0，v131）：
+     第一次解码 20 帧、第二次 0 帧；但注意 venus_runtime_suspend 仍会 core_power OFF
+     把时钟关掉，所以固件仍被"半停"。
+   - vdec_power_v3 完全跳过子核电源切换（v132）：clk_branch2_enable WARN +
+     Runtime PM usage count underflow，REQBUFS -EBUSY，更糟，已回退。
+   - venus_run 后 30ms 固定延时（v134）：两次都 0 帧。
+   - 轮询 INIT_IDLE_MSG(bit30) 直到清零（v124）：没有改善不确定性。
+ * 现状：设备上部署 venus-core.ko = md5 935cea31fa6f99bfdd6c6a2d992e8c99（5ms 版），
+   dec/enc = 1c28854b…/a9e42fff…。归档里另存 modules/venus-core-v123-5ms.ko。
+
+下一步（最可能一击命中）：
+ 1. ★定位那个"窄窗口"的真正信号：在 venus_run 里读 ARG0 的 bit30/bit8/bit0 变化轨迹
+    （CTRL_INIT 后每 200us 采样一次，打印 30 个点），确认固件何时真正 awake（bit30 清零）。
+    然后改成"等到该位清零后立刻写 SESSION_INIT"的确定性握手，而不是猜固定延时。
+ 2. 同时在失败现场 dump 固件 dbg 队列（IFACEQ_DBG_IDX，v91 已有实现）：
+    看固件到底是"没收到 SESSION_INIT"还是"收到但拒绝"。
+ 3. 若确认是"发太晚固件回 idle"，则把 session_init 命令与 resume 合并到同一把锁里
+    连续发出（避免中间被调度/睡眠打断），并去掉 usleep。
+
+============================================================
+七、★v136–v138：照搬 6.0.0-mi6-suspend1（Ubuntu 那套）2026-12-26 10:25
+============================================================
+Ubuntu 侧可用配置的位置（VM 内）：
+  ~/venus_6.0_hackbak/         6.0 版 venus 驱动整目录（含 core.c.pre8998.bak）
+  /tmp/vmlinuz-6.0.0           6.0 内核
+  6.0 的 msm8998_res：4 时钟 {core,iface,bus,mbus}、vcodec*_clks={core}、
+                      无 cp_start/cp_size、fwname=qcom/venus-4.4/venus.mdt
+  6.0 的 hfi_venus.c：power_off 里**有** venus_halt_axi；venus_run 无 CLOCK_CONFIG
+                      清零、无延时；probe/boot_core 里塞了一堆 msleep(800)
+逐项照搬的实测结果（6.18 内核）：
+  v136 4 时钟 + upstream halt + 无延时   → REQBUFS 超时（session init 不回来）
+       ⇒ 6.18 上必须显式打开 NoC/SMMU 那 10 个时钟（它们的 DT 里有，
+         但 6.0 的 mmcc/时钟框架行为不同，不取也能用；6.18 不取就喂不饱固件）
+  v137 14 时钟 + upstream halt + msleep(800) → 依然 REQBUFS 超时
+       ⇒ 确认 venus_halt_axi 在 msm8998 必须先跳过（TZ 不会真掉电，halt 永久挂死 AXI）
+  v138 14 时钟 + 跳过 halt + **fwname 改回 venus.mdt** → 第 1 次 20 帧/0 错误，
+       第 2 次 19 帧/0 错误（首轮）；复跑一轮：第 1 次 20 帧、第 2 次 0 帧
+       ⇒ ★关键发现：我们 2026-12-24 手工合成的 /lib/firmware/qcom/venus-4.4/venus.mbn
+         是"时好时坏"的主要来源；6.0 Ubuntu 用的是原厂 venus.mdt + venus.b00..b04。
+         mdt 加载后第一次解码稳定可用（连续 3 次 20 帧），第二次 session 仍偶发 0 帧。
+当前设备部署：core=5bad966905b6d63129e2bf656e6382db（v138，14 时钟 + skip halt + venus.mdt
++ probe/boot_core msleep(800)），dec/enc 同批。
+下一步：以 v138 为基线，把 probe 里的 msleep(800) 逐个去掉找出最小必要延时，
+并继续攻第二次 session（现在只剩它偶发失败）。
+
+============================================================
+八、★★ v148–v158：硬解彻底跑通（多次 session 稳定）2026-12-26 11:35
+============================================================
+根因（两层）：
+ 1) vdec_power_v3 上游写法在开时钟后又写 1 到 WRAPPER_VDEC_VCODEC_POWER_CONTROL
+    （相当于立刻下电请求）。恢复 v101 快照（也是 v122–v129 能解码那份）的写法：
+    POWER_ON: 写 0 → 开 vcodec 时钟 → 不再写 1；POWER_OFF: 关时钟 → 写 1。
+    （v148；此前有时能解有时不能，与这个寄存器时序竞争有关）
+ 2) 真正的"第二次 session 0 帧"根因是**竞态**：
+    固件收到第一包后要 ~1–2ms 才吐出 HFI_EVENT_DATA_SEQUENCE_CHANGED(0x1000003)；
+    而 ffmpeg h264_v4l2m2m 会一路把 20 个包全塞进去（<2ms）然后进 drain/FLUSH，
+    等事件到时它已经放弃 → 0 帧。
+    驱动 vdec_check_src_change() 在订阅 SOURCE_CHANGE 时对未 reconfig 的 G_FMT
+    直接返回 -EINVAL，等于逼用户态自己抢时间。
+    修复（v157）：输出队列已 STREAMON（inst->streamon_out）且仍处 INIT/!reconfig 时，
+    在 vdec_check_src_change() 里 wait_event_timeout(reconf_wait, reconfig, 500ms)
+    阻塞到事件到达再返回成功 → 竞态消除。
+    实测（v157/v158，干净无调试打印）：连续两轮、每轮 3 次 ffmpeg 硬解
+      DEC1/DEC2/DEC3 全部 MD5=a08f586b3ea7891e542882ed09566057（20 帧 0 错）。
+ 另外 v150/v151 把 msm8998 的 runtime suspend 做成 no-op（venus_kept_on，固件常驻，
+    避免 TZ 不掉电导致的 resume 重 boot 状态错乱）；v153 让 vdec_pm_put 不真正
+    掉子核电（保留）。这两项在 v158 中仍然有效，是否必需未进一步剥离验证。
+
+最终 6.18 改动清单（相对 k618 上游，见 scripts/venus-618-msm8998-final.diff）：
+  core.c        msm8998_res 14 时钟（clks_num=14）+ fwname venus.mdt；
+                runtime_suspend/resume 对 msm8998 首次 put 后保持常开
+  core.h        VIDC_CLKS_NUM_MAX 16
+  hfi_venus.c   venus_run 清 WRAPPER_CLOCK_CONFIG/CPU_CLOCK_CONFIG；
+                boot_core 后 usleep_range(5000,6000)；
+                venus_power_off 对 msm8998 跳过 venus_halt_axi
+  pm_helpers.c  vdec_power_v3 msm8998 写法（POWER_ON 不写 1）
+  vdec.c        vdec_pm_put 对 msm8998 不 put（子核常开）；
+                vdec_check_src_change 在 streamon_out 时阻塞等 reconfig(500ms)
+  DTB           venus 节点 14 个 clock-names（boot-fnos-v72venus.img 内 v72venus.dtb）
+  固件          使用原厂 /lib/firmware/qcom/venus-4.4/venus.mdt + venus.b00..b04
+
+最终部署（设备 /data/opt/fnos-native/lib/modules/6.18.0-mi6-618/.../venus/）：
+  venus-core.ko  d017feabd2498027b8c19d77ccd25649  (= archive modules/venus-core-v158-final.ko)
+  venus-dec.ko   33ac1ca7b3496bdf6966720dd53e6464  (= archive modules/venus-dec-v158-final.ko)
+  venus-enc.ko   a9e42fff8672e27c07c7b555cddf8156  （enc 未改）
+  （.clean 还原基线未动：core dbbba9f6… / dec b2bdf58e… / enc 3f0f9403…）
+
+遗留：enc（记录之后另测，vdec 的同类竞态修复尚未套到 venc）；生产 boot.img 要把
+      DTB 同步成 14 时钟版本；GPU 未动（仍是 6.18 现状）。
+
+============================================================
+九、★★ v160–v171：量产镜像 + venus 编解码 + GPU/WiFi 同开验证 2026-12-26 12:56
+============================================================
+1) 镜像/DTB：
+ * 内核源 msm8998.dtsi 的 venus 节点已同步为 14 时钟/clock-names（与 v72venus.dtb 语义一致）。
+ * 注意：源码树里没有 GPU/display 的 DTB 改动（backlight/dsi phy/mdss iommus/regulator
+   always-on 等是之前二进制 DTB 补的）。所以量产镜像 DTB 直接用已验证的 v72venus.dtb
+   （= v53smmu.dtb + venus 14 时钟）；用当前源码 make dtbs 会丢 display 改动，msm probe 卡死。
+ * boot-fnos-v160-prod.img（archive/bootimg/，sha256 68d06834c50c…）：
+   base = boot-fnos-v53smmu.img 的 kernel/initramfs + v72venus.dtb；
+   cmdline 去掉 msm 黑名单（保留 ipa,venus_core,qcom_pd_mapper + panic=5 oops=panic + guard）。
+   同一镜像里 GPU/DRM 自加载，venus 手动 modprobe。
+2) msm 与 venus 冲突根因（★重要）：
+ * 症状：msm 开机自加载（~6s）后再 modprobe venus_core，probe 成功、boot_core 3 个中断、
+   HFI core_init 成功，但首次 REQBUFS/session_init 报 -ETIMEDOUT；dmesg 无 venus 报错；
+   反向顺序（先 venus 后 msm）则一直正常。
+ * VDIAG 定位：venus 硬件寄存器在 probe 后 ~37ms 内被复位（clkcfg=0x7f001f、arg0=0…），
+   读 vbif 会卡死总线。
+ * 根因：venus_probe 末尾 pm_runtime_put_sync(dev) 触发 runtime_suspend；v151 的 no-op
+   suspend 直接 return 0，于是 genpd 把 video_top 电源域断电（寄存器复位），而 resume
+   又因 venus_kept_on 直接 return 0 不重初始化硬件。有 msm 时 venus_dec/enc 模块加载时机
+   变化放大了该窗口；无 msm 时碰巧幸免。
+ * 修复（v166/v171 core.c）：msm8998 在 probe 成功后不再做最后一次 pm_runtime_put_sync，
+   永久持有 runtime-PM 引用，使 video_top 常供电、硬件状态不丢。
+3) venc 编码跑通（v171）：
+ * venc_set_properties 对 H264 总会发 HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8 (0x2005025)，
+   但上游 hfi_cmds 只在 4xx 处理该属性，3xx/1xx 默认路径返回 -EINVAL → 编码器 open/REQBUFS
+   报 EINVAL。修复：在 pkt_session_set_property_3xx 补同一个 case。
+ * 同步 msm8998 venc 电源处理：pm_helpers.c venc_power_v3 POWER_ON 不再写 1；
+   venc.c venc_pm_put 对 msm8998 不 put（与 vdec 对称）。
+ * ffmpeg 编码参数：ffmpeg -f lavfi -i testsrc=size=1280x720:rate=30 -t 2 -pix_fmt nv12
+   -c:v h264_v4l2m2m -b:v 4M -g 30 -f h264（编码需 nv12）。
+4) 实测（v160 prod 镜像 + v171 模块，msm 自加载与 venus 同开；连续两轮）：
+ * 每轮 DEC1..3 全 MD5=a08f586b3ea7891e542882ed09566057；
+   ENC1..3 全 60 帧、RC=0、MD5=edcf61ca2f3d2e86ffac2fdda455da92（每轮 3 次一致）。
+ * GPU 健康：LSMSM=2、INIT_MSM=1、/dev/dri/card0+renderD128、/dev/fb0=msmdrmfb 1080x1920、
+   BL=800、adreno/msm_dpu/msm_dsi/msm_dsi_phy 均绑定、
+   FAULTS=0 RCGWARN=0 CTLFAIL=0 GPUF=0 OOPS=0。
+ * WiFi：wlan0 192.168.123.112 在线，ping 192.168.123.1 可达；期间 ath10k firmware crashed /
+   q6v5-mss dog_hb 周期重启与 v59wifi 基线一致（基线日志 26 次），非本次回归。
+5) 最终部署（设备 venus 目录，= archive modules/venus-*-v171-final.ko）：
+   venus-core.ko  d001c2bbca7bd7825a339692c626eca4
+   venus-dec.ko   c567cb4015528f82205a489d8d5d5977
+   venus-enc.ko   d3240a717f23f3984be0d68bd42e284c
+   （.clean 基线未动：core dbbba9f6… / dec b2bdf58e… / enc 3f0f9403…）
+6) 归档：
+   modules/venus-*-v171-final.ko
+   scripts/venus-618-msm8998-final2.diff（相对 v158 的增量：core.c/pm_helpers.c/hfi_cmds.c/venc.c）
+   scripts/venus-msm8998-final2-src.tar.gz（8 个最终源文件）
+   bootimg/boot-fnos-v160-prod.img (+ .sha256)
+7) 遗留/注意：
+ * boot 分区仍未刷；prod 镜像只在 RAM 验证（fastboot boot），刷 boot 需用户明确要求。
+ * 源码树未含 GPU/display 的 DTS 二进制改动；量产镜像用 v72venus.dtb。以后若重编 DTB
+   需先把 display 改动补回源码，否则会像 v160 首版那样 msm probe 卡死。
+
+============================================================
+十、★★★ 持久化写盘验证与"假死"根因（mi6_guard WDT） 2026-12-26 17:25
+============================================================
+1) 2026-12-26 14:03 首次 `fastboot flash boot boot-fnos-v160-prod.img` 持久化验证：
+ * 原 boot 分区先备份：设备 /sdcard/boot-orig-sde40.img = 本机 /tmp/mi6dev/bootbackup/
+   boot-orig-sde40.img = archive/bootimg/boot-orig-sde40-original.img，
+   sha256 301a212e1ec29dce752d99e54f6140d1c2036440abb6bcbdd3e30325ed737b43（64MB，sda40）。
+ * 第一次冷启动指标全过（GPU/WiFi/DEC3/ENC3/温度正常），但开机 ~170s 后"用户态卡死"
+   （ICMP 能通、sshd 无 banner）。随后两次也一样；其中一次故意不 modprobe venus 也挂。
+2) ★根因（不是内核 hang，是 mi6_guard 硬件看门狗自动复位回 TWRP）：
+ * 内核 init/mi6_boot_guard.c（core_initcall）：启动即 arm APPS WDT（bite=cmdline
+   mi6_boot_guard.bite_sec，默认 25s；deadline=mi6_boot_guard.deadline_sec，默认 180s），
+   线程每 3s 喂狗，并在 proc /proc/mi6_guard 提供接口；用户态写 "ok" 后 disarm、PON 恢复
+   HARD_RESET+NORMAL；若 deadline 到了还没写 ok → 停止喂狗 → WDT 咬 → WARM_RESET +
+   PON reason=RECOVERY → 自动进 TWRP（这就是"失败自动回 TWRP"的机制）。
+ * 另有一个独立 hrtimer 的 mi6_watchdog.c（/proc/mi6_boot_ok，硬编码 120s emergency_restart）。
+ * 关键差异在 initramfs：
+   - 旧 boot（boot-orig-sda17 原镜像）init 脚本第 145-152 行会 ln -sf 创建
+     basic.target.wants/mi6-guard-ok.service 和 multi-user.target.wants/mi6-ok-boot.service
+     （并检查两个 unit 文件存在），所以旧系统 ~12s 就 "boot confirmed OK"，WDT 被 disarm。
+   - 新 boot（boot-fnos-v160-prod.img 用的 v53smmu initramfs）init 脚本第 145-148 行反而
+     rm -f 删除这两个软链 → 没人写 /proc/mi6_guard "ok" → 150s 后 WDT 复位 → 看起来像卡死。
+ * 之前加的 mi6-guard-bite.service 只写了 /proc/mi6_boot_ok（消掉 120s hrtimer），没写
+   /proc/mi6_guard，所以 150s 的硬件 WDT 仍然会咬。
+3) 证据（RAM 启动 v160-prod，probe-20261226-165829 / 170158）：
+ * /proc/mi6_guard 初始 "ok=0 panic=0 bite_sec=10 deadline=150"；
+   mi6-guard-ok / mi6-ok-boot 均 disabled（新 init 删了软链）。
+ * 手动 `echo ok > /proc/mi6_guard`（uptime 24s）后 dmesg 出现
+   "mi6_guard: boot confirmed OK, watchdog disabled and PON restored"，随后稳定跑到
+   uptime 454s（7.5min），GPU/WiFi/DEC/ENC 全正常，ICMP/TCP 正常 —— 证明内核无 hang。
+4) 最终修复（rootfs 内 unit，持久化在 /data/opt/fnos-native）：
+   /etc/systemd/system/mi6-guard-bite.service（原文件同步在 /tmp/mi6dev/persist-v172/）：
+   After=multi-user.target，循环最多 30x4s 等待"系统可用"：
+     wlan0 拿到 inet 192.168.123.x  或  (pgrep -x sshd && ip link show usb0)
+   可用后执行：echo ok > /proc/mi6_guard; echo 1 > /proc/mi6_boot_ok; touch /boot-ok-flag; sync
+   连不上则保持武装，由 WDT 150s+10s 自动复位进 TWRP（自动回退预案）。
+   注意：不要加 ConditionPathExists=!/boot-ok-flag（flag 会持久存在导致 unit 被跳过）。
+   已 ln -sfn 到 multi-user.target.wants/mi6-guard-bite.service（enabled）。
+5) 修复后 RAM 全量验证（ramfull-20261226-1724xx，boot-fnos-v160-prod.img via fastboot boot）：
+ * guard 自动解除：uptime 96.3s "boot confirmed OK"（无人工写 proc）。
+ * 持续观察 uptime 到 ~500s（>8min）无复位；之后执行 GPU/WiFi/DEC/ENC。
+ * GPU：INIT_MSM=1、card0/renderD128/fb0=msmdrmfb 1080x1920、BL=800、
+   msm-mdss/msm_dpu/msm_dsi/msm_dsi_phy/adreno 全绑定、FAULTS/RCGWARN/CTLFAIL/GPUF/OOPS=0。
+ * WiFi：wlan0=192.168.123.112（本次 ping 网关那次采样 100% loss，ath10k 周期性 crash
+   属旧基线现象；其余轮次 0%/33% loss）。
+ * DEC1..3 MD5=a08f586b3ea7891e542882ed09566057；ENC1..3 60 帧 RC=0 MD5=edcf61ca2f3d2e86ffac2fdda455da92。
+ * 温度：pm8998-thermal 空闲 34.5°C → AV 后 35.2°C（无异常升温；venus 常供电空闲不发热）。
+ * 结束 systemctl reboot recovery 回 TWRP，正常。
+6) 当前设备状态（2026-12-26 17:25）：
+ * boot 分区 = 原镜像（301a212e…，已从备份刷回）；设备在 TWRP；
+   venus 三模块仍为 v171-final（d001c2bb… / c567cb40… / d3240a71…）；.clean 基线未动。
+ * TWRP 工作流：从 TWRP adb reboot bootloader → fastboot boot <img>（RAM 启动，不写分区）；
+   若失败/不可用，mi6_guard WDT 会自动复位并带 RECOVERY reason 回到 TWRP（无需人工断电）。
+7) 若要持久化（刷 boot）：
+ * boot-fnos-v160-prod.img 的 initramfs 会 rm 掉 guard-ok/ok-boot 软链，但 rootfs 里的
+   mi6-guard-bite.service 会兜底 disarm（已在 RAM 验证）。刷前确保该 unit 在 rootfs 启用。
+ * 备份/回退：boot-orig-sde40.img（本地 + /sdcard + archive）；回退命令见
+   /tmp/mi6dev/bootbackup/rollback.sh。
+
+8) 修复后追加 RAM 冷启动回归（2026-12-26 17:33 / 17:39，ram_full_v3.py，2 轮）：
+ * 每轮都是 TWRP→fastboot boot prod 镜像→uptime 320s 长稳→GPU/WiFi/DEC/ENC→reboot recovery→TWRP。
+ * 两轮均：guard 在 uptime 96.3s 自动 disarm；无 WDT 复位；GPU 全绿；DEC1..3=a08f586b…；
+   ENC1..3 60 帧 RC=0=edcf61ca…；温度 34-37°C 平稳；ping 网关可达（分别 0% / 33% loss）。
+ * 设备仍为 TWRP + boot 分区原镜像（301a212e…）；venus 模块 v171-final 未动。
+
+9) ★持久化刷入验证通过（2026-12-26 18:05-18:21，persist_v2.py）
+ * boot 分区已刷 boot-fnos-v160-prod.img（68d06834…）；原镜像备份仍在
+   /sdcard/boot-orig-sde40.img 与 archive/bootimg/boot-orig-sde40-original.img。
+ * 冷启动 #1（boot_id fd0f5961…，run persist-p1-20261226-180504）：
+   - mi6-guard-bite 在 uptime 110s 自动 disarm（boot confirmed OK），watch 到 uptime>=500s 无复位。
+   - GPU：card0/renderD128/fb0=msmdrmfb 1080x1920、驱动全绑定、FAULTS/RCGWARN/CTLFAIL/GPUF/OOPS=0。
+   - wlan0=192.168.123.112，ping 网关 3 发 3 收 0% loss。
+   - DEC1..3=a08f586b…；ENC1..3=60 帧 RC=0 edcf61ca…；温度 idle 33.5°C → AV 后 34.3°C。
+ * 冷启动 #2（boot_id 0b781b71…，run persist-p2-20261226-181416，systemctl reboot）：
+   - guard 在 uptime 108s 自动 disarm；watch 到 uptime>=320s 无复位。
+   - GPU 全绿；wlan0 IP 有（该次 ping 采样 100% loss，ath10k 旧基线波动）；
+   - DEC1..3=a08f586b…；ENC1..3=60 帧 RC=0 edcf61ca…；温度 idle 34.3°C → AV 后 34.8°C。
+ * 结束 systemctl reboot recovery → TWRP；venus 三模块 v171-final 仍在（d001c2bb/c567cb40/d3240a71）。
+ * 当前状态：boot 分区 = boot-fnos-v160-prod.img（持久化生效）；设备停在 TWRP。
+   回退：fastboot flash boot boot-orig-sde40.img（备份 sha 301a212e…）。
