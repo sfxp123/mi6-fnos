@@ -3,20 +3,24 @@
 基础系统：Debian 12（bookworm）+ 飞牛 fnOS 组件（`trim 1.2.1011`，非官方镜像方式安装）。
 根分区 `/dev/sda17`（ext4，52 G），存储池为镜像文件伪装的 `/vol1`。
 
-## 一、存储空间（已修复）
+## 一、存储空间（**未解决，当前仅为绕过**）
 
-**现象**：应用中心安装任何应用提示"没有存储空间"，系统设置里也无法添加存储。
+**现象**：应用中心安装任何应用提示"没有存储空间"；系统设置里也无法添加存储。
 
 **根因**：PostgreSQL `trim` 库的 `mount` 表为空，`/vol1` 从未登记为 fnOS 存储空间，导致
 
 - `sysinfo_service.log`：`Failed to check storage states, ret:9!`、`OnGetAllVolsInfo, failed to get vol info, id=1, ret:-1`
 - 应用中心：`Code 20001`
 
-**修复**：`fix-vol1-mount.sql` + `systemctl restart sysinfo_service`。修复后错误清零，`appcenter-cli install trim.media -v 1` 成功。
+**已做的绕过**：`fix-vol1-mount.sql` + `systemctl restart sysinfo_service`，报错清零，`appcenter-cli install trim.media -v 1` 可安装。
 
-**当前实现**：`/vol1` = `/opt/fnos-vol1.img`（10 G ext4，LABEL `fnosdata`，UUID `59250566-d061-498f-bec4-986ae6d387c6`），由 `mi6-vol1.service` 用 `losetup` + `mount` 拉起；`/etc/fstab` 中为 `noauto`，系统自带 `vol1.mount` 已 mask。
+**为什么不算解决**：
 
-**遗留**：6.18 内核无 btrfs，fnOS UI 的「创建存储空间」仍会失败（`mkfs.btrfs` 不可用），所以不能走官方建池流程。
+- fnOS 面板「添加存储空间」依旧不可用，无法新建/扩容/管理存储池、快照、RAID；
+- `/vol1` 是 `/opt/fnos-vol1.img`（10 G ext4 镜像文件），由 `mi6-vol1.service` 用 `losetup` + `mount` 手工拉起，`/etc/fstab` 中为 `noauto`，系统自带 `vol1.mount` 已 mask；`trim.mount` 的记录是手工 INSERT 的，并非 fnOS 正常建池产物；
+- 直接障碍：6.18 内核没有编译 btrfs，而 fnOS 建池流程依赖 `mkfs.btrfs`。
+
+**待办**：给 6.18 补 btrfs 及依赖模块（zstd/lzo/libcrc32c/raid6；6.0 时代 `raid6_pq` 会死机，曾用只导出 3 个符号的符号替身绕过），再按 fnOS 正常流程建池。
 
 ## 二、影视（trim.media 0.9.9）
 

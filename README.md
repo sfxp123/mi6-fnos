@@ -9,7 +9,7 @@
 | 运行内核 | `6.18.0-mi6-618 #13`（2026-12-25 18:20 编译） |
 | 根文件系统 | `/dev/sda17` → ext4，52 GB |
 | 系统 | Debian 12 + 飞牛 fnOS `trim 1.2.1011`（非官方硬件移植） |
-| 存储池（伪） | `/dev/loop0` → `/opt/fnos-vol1.img`（10 G ext4），挂 `/vol1` |
+| 存储池（**临时伪装，未真正解决**） | `/dev/loop0` → `/opt/fnos-vol1.img`（10 G ext4），挂 `/vol1` |
 | 面板 | `http://192.168.123.112:5666`（WiFi）/ `http://10.55.0.1:5666`（USB ECM） |
 | 管理 | `ssh -p 2022 -i ~/.ssh/id_ed25519_mi6 admin@10.55.0.1` |
 | 编解码 | `/dev/video0` = Venus encoder，`/dev/video1` = Venus decoder |
@@ -54,7 +54,7 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
 ### fnOS（trim 1.2.1011）
 
 8. **面板可用**：`nginx` + `trim_*` 服务、PostgreSQL 15、`network_service`、`accountsrv`、`trim_license` 等启动正常，5666 可登录、可进初始化向导。
-9. **"没有存储空间"已修复**：根因是 PostgreSQL `trim` 库 `mount` 表为空（`/vol1` 未登记），导致 `sysinfo_service` 报 `Failed to check storage states, ret:9`、应用中心 `Code 20001`。修复：插入 `mount` 记录 + 重启 `sysinfo_service`（SQL 见 `fnos/fix-vol1-mount.sql`）。修复后应用中心恢复，`appcenter-cli install trim.media -v 1` 成功。
+9. **应用中心恢复可用（存储仅为绕过，见"未解决"第 1 条）**：根因是 PostgreSQL `trim` 库 `mount` 表为空（`/vol1` 未登记），导致 `sysinfo_service` 报 `Failed to check storage states, ret:9`、应用中心 `Code 20001`。插入 `mount` 记录 + 重启 `sysinfo_service` 后（SQL 见 `fnos/fix-vol1-mount.sql`）报错消失，`appcenter-cli install trim.media -v 1` 成功——**但这只是骗过应用中心，fnOS 仍不具备真实的存储池管理能力**。
 10. **影视应用安装运行**：`trim.media 0.9.9` 状态 running，媒体服务 `trim-media` 监听 8005。
 11. **mediasrv 硬解开关真正生效**：`/usr/trim/etc/mediasrv.conf` 必须写完整结构才会被接受：
     `gpu.selectedGpuList:[{"sequence":1,"vendorId":65535,"deviceId":0}]`（Generic V4L2 设备标识）。
@@ -65,14 +65,18 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
 
 ## 三、未解决（当前阻塞点）
 
-1. **影视添加媒体库最终失败**（当前最大阻塞）
+1. **存储空间未解决（当前只是伪造/绕过）**（当前最大阻塞之一）
+   - 真实现状：fnOS 面板「添加存储空间」仍然不可用，无法建立、扩容、管理任何存储池；`/vol1` 是 `/opt/fnos-vol1.img`（10 G ext4 镜像文件）+ `losetup` + `mi6-vol1.service` 手工挂载，`/etc/fstab` 中为 `noauto`、系统自带 `vol1.mount` 已 mask，`trim.mount` 里的记录也是手工插入的。
+   - 直接原因：6.18 内核未编译 btrfs，fnOS 建池流程依赖 `mkfs.btrfs`。
+   - 后果：应用中心能装应用（被 `mount` 记录骗过），但存储管理、快照、扩容、RAID 等全部不可用，10 G 上限也是硬限制。
+   - 待办：为 6.18 编译 btrfs 及依赖（zstd/lzo/libcrc32c/raid6；注意 6.0 时代 `raid6_pq` 会死机，曾用符号替身绕过），或改走 fnOS 支持的其它文件系统路径。
+
+2. **影视添加媒体库最终失败**（当前最大阻塞）
    - 现象：能选中文件夹，点"添加"无任何反应。
    - 证据：`POST /app-center/v1/config` 返回 **500**；`trim_app_center` 抛 panic：
      `ConfigAppService.saveAuthorizationPaths` @ `app/core/service/appconfig.go:208`。
    - 已排除：授权列表为空（已插入授权记录后界面可选）、没有共享文件夹（已建 `/vol1/Media`）。
    - 下一步：反编译 `trim_app_center` 看 `saveAuthorizationPaths` 在等待哪类数据（很可能是共享文件夹/用户组 ACL 的配套记录不完整）。
-
-2. **内核缺 btrfs 模块**：6.18 树未编译 `btrfs`，fnOS 面板「创建存储空间」走 `mkfs.btrfs` 必失败。当前 `/vol1` 是 10 G ext4 镜像文件 + `losetup` + `mi6-vol1.service`（`/etc/fstab` 中为 `noauto`，`vol1.mount` 已 mask），并非 fnOS 原生存储池。彻底解决需为 6.18 编译 btrfs 及依赖（zstd/lzo/libcrc32c/raid6，注意 6.0 时代 `raid6_pq` 会导致死机，曾用符号替身绕过）。
 
 3. **Venus 转码链路未端到端验证**：mediasrv 已识别并启用 Venus，但尚未用真实播放触发转码来确认 `/dev/video0|1` 被占用（`docs/venus-NOTES-20261226.txt` 记录了 12-26 对 Venus HFI 的取证：固件曾停在 SESSION_INIT 之前，属更深层问题；当前的 `gpu enable:true` 只证明编码器被识别，不等于转码一定走硬件）。
 
