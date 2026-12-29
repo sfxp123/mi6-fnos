@@ -1,0 +1,29 @@
+改动 1: fs/btrfs/Kconfig 去掉 select BLK_CGROUP_PUNT_BIO（避免改动 vmlinux 符号 CRC）
+改动 2: fs/btrfs/bio.c 直接 submit_bio（不依赖 blkcg_punt_bio_submit）
+
+--- /tmp/k618/fs-btrfs-Kconfig.orig
++++ fs/btrfs/Kconfig
+@@ -2,7 +2,7 @@
+ 
+ config BTRFS_FS
+ 	tristate "Btrfs filesystem support"
+-	select BLK_CGROUP_PUNT_BIO
++	# select BLK_CGROUP_PUNT_BIO  (mi6: keep vmlinux symbol CRC stable)
+ 	select CRC32
+ 	select CRYPTO
+ 	select CRYPTO_CRC32C
+--- /tmp/k618/fs-btrfs-bio.c.orig
++++ fs/btrfs/bio.c
+@@ -446,10 +446,8 @@
+ 		percpu_counter_add(&dev->fs_info->stats_read_blocks,
+ 				   bio->bi_iter.bi_size >> dev->fs_info->sectorsize_bits);
+ 
+-	if (bio->bi_opf & REQ_BTRFS_CGROUP_PUNT)
+-		blkcg_punt_bio_submit(bio);
+-	else
+-		submit_bio(bio);
++	/* mi6: CONFIG_BLK_CGROUP_PUNT_BIO is disabled to keep kernel symbol CRCs stable */
++	submit_bio(bio);
+ }
+ 
+ static void btrfs_submit_mirrored_bio(struct btrfs_io_context *bioc, int dev_nr)

@@ -20,7 +20,7 @@
 - `/vol1` 是 `/opt/fnos-vol1.img`（10 G ext4 镜像文件），由 `mi6-vol1.service` 用 `losetup` + `mount` 手工拉起，`/etc/fstab` 中为 `noauto`，系统自带 `vol1.mount` 已 mask；`trim.mount` 的记录是手工 INSERT 的，并非 fnOS 正常建池产物；
 - 直接障碍：6.18 内核没有编译 btrfs，而 fnOS 建池流程依赖 `mkfs.btrfs`。
 
-**待办**：给 6.18 补 btrfs 及依赖模块（zstd/lzo/libcrc32c/raid6；6.0 时代 `raid6_pq` 会死机，曾用只导出 3 个符号的符号替身绕过），再按 fnOS 正常流程建池。
+**待办**：6.18 内核的 btrfs 及依赖模块已补齐并验证（见主 README“已解决”第 7 条，`config-6.18.0-mi6-618-with-btrfs`）；但 fnOS 面板建池/管理流程仍未打通，需要空闲块设备或分区（eMMC 分区已全部分配）。
 
 ## 二、影视（trim.media 0.9.9）
 

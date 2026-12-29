@@ -52,27 +52,29 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
 4. **WiFi**：`ath10k_snoc` + WCN3990 可用。根因链为 MPSS `dog_hb` 周期性崩溃 → remoteproc 重启 → QRTR 传输被拆 → ath10k 判固件崩溃。修复：`mi6-mss-quiet.service` 尽早禁用 recovery、固定 MAC `4c:49:e3:5a:0b:50`、关省电、watchdog 双目标探活。冷启动约 28 s 可用，公网 ping 10/10、~25 ms，长时间稳定。
 5. **Venus 硬件编解码设备**：`/dev/video0`（encoder）、`/dev/video1`（decoder）注册成功，支持 H264/HEVC/VP9/VP8/MPEG2/MPEG4/VC1/H263/XVID。早启动会因 `core_clks_enable` 返回 `-16` 失败，用 `mi6-venus.service` 晚加载 + 重试（20 次 / 2 s）解决。
 6. **Docker**：补齐 netfilter 模块（`NETFILTER_XTABLES_LEGACY` 需 `make syncconfig`），`iptables-legacy` 后端，bridge `172.17.0.0/16` 正常。
-7. **无按键运维链路**：USB ECM `10.55.0.1` + SSH 2022（key-only），`systemctl reboot bootloader` 与 TWRP/OEM fastboot boot 均可无按键进入，固件只通过 `fastboot boot` 在 RAM 运行，**未改写任何分区**。
+7. **btrfs 内核模块已补齐（2026-12-29）**：为 6.18.0-mi6-618 编译并安装 `btrfs.ko` 及全部依赖（`raid6_pq`、`xor`/`xor_neon`、`zstd_compress`、`zlib_deflate`、`blake2b_generic`、`xxhash_generic`，`lzo` 原有），已 `mkfs.btrfs` + 挂载 + 写入 + 卸载重挂读取全部通过；`modprobe btrfs` 依赖链正常，`/etc/modules-load.d/mi6-btrfs.conf` 开机自动加载。
+   - 注意：为保持运行内核符号 CRC 不变（避免重刷 boot.img），**未启用** `CONFIG_BLK_CGROUP_PUNT_BIO`，改用补丁 `patches/0002-btrfs-module-without-blkcg-punt.patch`（Kconfig 去掉 select + `bio.c` 直接 `submit_bio`）。`raid6_pq` 在 6.18 上加载正常（6.0 时代死机问题未复现）。
+   - 产物：`kernel/prebuilt/btrfs-modules-6.18.0-mi6-618.tar.gz`，配置：`kernel/config-6.18.0-mi6-618-with-btrfs`。
+8. **无按键运维链路**：USB ECM `10.55.0.1` + SSH 2022（key-only），`systemctl reboot bootloader` 与 TWRP/OEM fastboot boot 均可无按键进入，固件只通过 `fastboot boot` 在 RAM 运行，**未改写任何分区**。
 
 ### fnOS（trim 1.2.1011）
 
-8. **面板可用**：`nginx` + `trim_*` 服务、PostgreSQL 15、`network_service`、`accountsrv`、`trim_license` 等启动正常，5666 可登录、可进初始化向导。
-9. **应用中心恢复可用（存储仅为绕过，见"未解决"第 1 条）**：根因是 PostgreSQL `trim` 库 `mount` 表为空（`/vol1` 未登记），导致 `sysinfo_service` 报 `Failed to check storage states, ret:9`、应用中心 `Code 20001`。插入 `mount` 记录 + 重启 `sysinfo_service` 后（SQL 见 `fnos/fix-vol1-mount.sql`）报错消失，`appcenter-cli install trim.media -v 1` 成功——**但这只是骗过应用中心，fnOS 仍不具备真实的存储池管理能力**。
-10. **影视应用安装运行**：`trim.media 0.9.9` 状态 running，媒体服务 `trim-media` 监听 8005。
-11. **mediasrv 硬解开关真正生效**：`/usr/trim/etc/mediasrv.conf` 必须写完整结构才会被接受：
+9. **面板可用**：`nginx` + `trim_*` 服务、PostgreSQL 15、`network_service`、`accountsrv`、`trim_license` 等启动正常，5666 可登录、可进初始化向导。
+10. **应用中心恢复可用（存储仅为绕过，见"未解决"第 1 条）**：根因是 PostgreSQL `trim` 库 `mount` 表为空（`/vol1` 未登记），导致 `sysinfo_service` 报 `Failed to check storage states, ret:9`、应用中心 `Code 20001`。插入 `mount` 记录 + 重启 `sysinfo_service` 后（SQL 见 `fnos/fix-vol1-mount.sql`）报错消失，`appcenter-cli install trim.media -v 1` 成功——**但这只是骗过应用中心，fnOS 仍不具备真实的存储池管理能力**。
+11. **影视应用安装运行**：`trim.media 0.9.9` 状态 running，媒体服务 `trim-media` 监听 8005。
+12. **mediasrv 硬解开关真正生效**：`/usr/trim/etc/mediasrv.conf` 必须写完整结构才会被接受：
     `gpu.selectedGpuList:[{"sequence":1,"vendorId":65535,"deviceId":0}]`（Generic V4L2 设备标识）。
     日志验证：`v4l2 mem2mem in working, decoder '/dev/video1', encoder '/dev/video0'` + `gpu enable: true, selected sequence list: [1]`。
-12. **共享文件夹与应用授权打通**：手工建立 `/vol1/Media` 共享文件夹（`trim.fileshare` + POSIX ACL），并给影视（uid 994）授权；影视"添加媒体库"界面已能列出并选中文件夹。
+13. **共享文件夹与应用授权打通**：手工建立 `/vol1/Media` 共享文件夹（`trim.fileshare` + POSIX ACL），并给影视（uid 994）授权；影视"添加媒体库"界面已能列出并选中文件夹。
 
 ---
 
 ## 三、未解决（当前阻塞点）
 
-1. **存储空间未解决（当前只是伪造/绕过）**（当前最大阻塞之一）
+1. **存储空间未解决（内核 btrfs 已补齐，fnOS 建池/管理仍未打通）**
    - 真实现状：fnOS 面板「添加存储空间」仍然不可用，无法建立、扩容、管理任何存储池；`/vol1` 是 `/opt/fnos-vol1.img`（10 G ext4 镜像文件）+ `losetup` + `mi6-vol1.service` 手工挂载，`/etc/fstab` 中为 `noauto`、系统自带 `vol1.mount` 已 mask，`trim.mount` 里的记录也是手工插入的。
-   - 直接原因：6.18 内核未编译 btrfs，fnOS 建池流程依赖 `mkfs.btrfs`。
-   - 后果：应用中心能装应用（被 `mount` 记录骗过），但存储管理、快照、扩容、RAID 等全部不可用，10 G 上限也是硬限制。
-   - 待办：为 6.18 编译 btrfs 及依赖（zstd/lzo/libcrc32c/raid6；注意 6.0 时代 `raid6_pq` 会死机，曾用符号替身绕过），或改走 fnOS 支持的其它文件系统路径。
+   - 已补齐：6.18 内核的 btrfs 模块及依赖已编译安装并验证可用（见"已解决"第 7 条），`mkfs.btrfs` 与挂载读写正常。
+   - 待办：验证/打通 fnOS 面板的新建存储池流程（需要空闲块设备或分区；设备 eMMC 分区已全部分配，下一步可评估用 loop 文件模拟块设备、或缩小/重排分区给 fnOS 做数据盘）。
 
 2. **影视添加媒体库最终失败**（当前最大阻塞）
    - 现象：能选中文件夹，点"添加"无任何反应。
