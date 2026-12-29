@@ -1,26 +1,30 @@
 # fnOS（trim 1.2.1011）在小米 6 上的现状
 
 基础系统：Debian 12（bookworm）+ 飞牛 fnOS 组件（`trim 1.2.1011`，非官方镜像方式安装）。
-根分区 `/dev/sda17`（ext4，52 G），存储池为镜像文件伪装的 `/vol1`。
+根分区 `/dev/sda17`（ext4，18 G，2026-12-29 缩容），数据分区 `/dev/sda18`（34.6 G），`/vol1` 为 fnOS 面板真实创建的存储池。
 
-## 一、存储空间（**未解决，当前仅为绕过**）
+## 一、存储空间（2026-12-29 已打通：面板真实建池 + 重启自动装配）
 
-**现象**：应用中心安装任何应用提示"没有存储空间"；系统设置里也无法添加存储。
+**历史现象**：应用中心安装任何应用提示"没有存储空间"；系统设置里也无法添加存储。
 
-**根因**：PostgreSQL `trim` 库的 `mount` 表为空，`/vol1` 从未登记为 fnOS 存储空间，导致
+**历史根因**：PostgreSQL `trim` 库的 `mount` 表为空，`/vol1` 从未登记为 fnOS 存储空间，导致
 
 - `sysinfo_service.log`：`Failed to check storage states, ret:9!`、`OnGetAllVolsInfo, failed to get vol info, id=1, ret:-1`
 - 应用中心：`Code 20001`
 
-**已做的绕过**：`fix-vol1-mount.sql` + `systemctl restart sysinfo_service`，报错清零，`appcenter-cli install trim.media -v 1` 可安装。
+**早期绕过**（现已由真实建池取代）：`fix-vol1-mount.sql` + `systemctl restart sysinfo_service`，报错清零，`appcenter-cli install trim.media -v 1` 可安装。
 
-**为什么不算解决**：
+**2026-12-29 真实打通步骤**：
 
-- fnOS 面板「添加存储空间」依旧不可用，无法新建/扩容/管理存储池、快照、RAID；
-- `/vol1` 是 `/opt/fnos-vol1.img`（10 G ext4 镜像文件），由 `mi6-vol1.service` 用 `losetup` + `mount` 手工拉起，`/etc/fstab` 中为 `noauto`，系统自带 `vol1.mount` 已 mask；`trim.mount` 的记录是手工 INSERT 的，并非 fnOS 正常建池产物；
-- 直接障碍：6.18 内核没有编译 btrfs，而 fnOS 建池流程依赖 `mkfs.btrfs`。
+1. 内核侧补齐 `btrfs` 模块及依赖（主 README 第 7 条）与 `md_mod`/`raid1`/`linear`/`raid0`（第 9 条）；
+2. TWRP 下清理旧 Ubuntu 根目录与 `/opt/fnos-root`、`/opt/fnos-storage.img`，`e2fsck`+`resize2fs` 缩 sda17，`sfdisk` 新增 `sda18`（GPT `fnosdata`，start 4833280）；
+3. `systemctl enable --now trim_open_gateway`（否则建池向导报 errno 266240 “该App未安装或未启动”）；
+4. 浏览器登录面板：系统设置→存储空间管理→创建存储空间→文件系统 Btrfs→选 sda→Basic→admin→密码→开始格式化。后端在 sda18 建 `md0`（raid1 单盘）+ LVM `trim_411b3d4b_e298_4d1e_932c_ea8e6ce698b4` + btrfs，`trim.mount` 写入真实行；
+5. `mdadm --assemble --update=no-bitmap /dev/md0 /dev/sda18` 去掉 fnOS 新版 mdadm 写的 lockless bitmap（`0x02020206`，6.18 内核 `md-llbitmap` 只认 `version=6`，否则重启后 `invalid bitmap file superblock`）；
+6. `systemctl enable trim_init`（此前被早期 loop 方案 disable，导致 `/vol1` 不自动挂载）；`/etc/fstab` 清掉 `/opt/fnos-vol1.img` 残留行；
+7. 重启验证：md0 active、`/dev/mapper/trim_...-0` 挂 `/vol1`（35 G btrfs，子卷 1000）、`trim_init`/`trim_main`/`trim_open_gateway` active。
 
-**待办**：6.18 内核的 btrfs 及依赖模块已补齐并验证（见主 README“已解决”第 7 条，`config-6.18.0-mi6-618-with-btrfs`）；但 fnOS 面板建池/管理流程仍未打通，需要空闲块设备或分区（eMMC 分区已全部分配）。
+**残余收尾**：旧 `/opt/fnos-vol1.img`（10 G loop 镜像）已删，其 docker/应用元数据未迁；旧 `/vol1/Media` 共享文件夹记录与新卷 `/vol1/1000/视频` 不一致，影视需按新路径重新授权/建媒体库。
 
 ## 二、影视（trim.media 0.9.9）
 

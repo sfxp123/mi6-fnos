@@ -58,13 +58,33 @@ make ARCH=arm64 olddefconfig && make ARCH=arm64 -j"$(nproc)" Image.gz dtbs modul
 | `boot-fnos-618-gpu.img` | Android boot v0（kernel+dtb+initramfs），`fastboot boot` 直接验证；sha256 见同名 `.sha256` |
 | `Image.gz` | k618-v14 构建的内核镜像（7.6 MB） |
 | `modules.tar.gz` | 模块集合（含 `venus` 系列，6.1 MB） |
+| `btrfs-modules-6.18.0-mi6-618.tar.gz` | btrfs 及依赖（2026-12-29，见下） |
+| `md-modules-6.18.0-mi6-618.tar.gz` | `md-mod`/`raid1`/`linear`/`raid0`（2026-12-29，fnOS 建池后端用） |
 | `msm8998-xiaomi-sagit.dtb` | 运行版设备树 |
 | `flash-verification.txt` | 刷写/启动验证记录 |
+
+## 4.1 为运行中的 vmlinux 追加模块（不重刷 boot.img）
+
+运行内核不可更换，新编模块只能引用 vmlinux 已有导出符号（符号 CRC 必须不变）。做法：
+
+```bash
+# btrfs：先打补丁去掉 BLK_CGROUP_PUNT_BIO 依赖（会改 vmlinux 符号集）
+git apply patches/0002-btrfs-module-without-blkcg-punt.patch
+cp config-6.18.0-mi6-618-with-btrfs .config && make ARCH=arm64 olddefconfig
+make ARCH=arm64 -j"$(nproc)" M=fs/btrfs modules   # 及 lib/raid6、crypto/xor、arch/arm64/lib/xor-neon 等依赖
+
+# md：在含 btrfs 的 .config 上追加（见 config-6.18.0-mi6-618-with-btrfs-md）
+scripts/config --file .config --module BLK_DEV_MD --enable MD_BITMAP \
+  --enable MD_LLBITMAP --module MD_RAID1 --module MD_LINEAR --module MD_RAID0
+make ARCH=arm64 olddefconfig && make ARCH=arm64 -j"$(nproc)" modules
+```
+
+设备端：把 `.ko` 按 `/lib/modules/6.18.0-mi6-618/kernel/...` 子目录安装后 `depmod -a 6.18.0-mi6-618`，并在 `/etc/modules-load.d/` 写 `mi6-btrfs.conf`（`btrfs`）、`mi6-md.conf`（`md_mod`、`raid1`）。
 
 ## 5. 已知坑
 
 - **venus 早加载失败**：`cc00000.video-codec` 早期 probe 会因 `core_clks_enable` 返回 `-16` 失败且不再重试 → 必须由 `mi6-venus.service` 晚加载并重试。
 - **ath10k 崩溃循环**：MPSS `dog_hb` 崩溃后 remoteproc 会自动重启并拆掉 QRTR → 必须尽早 `disabled` recovery（`mi6-mss-quiet.service`），否则 WiFi 每 20 s 断一次。
 - **dts watchdog 节点冲突**：sagit dts 自带 `watchdog@17817000` 与上游冲突，构建前需删除（见 `build_v13.sh` 第 2 步）。
-- **btrfs 未编译**：当前 config 无 btrfs，fnOS 原生存储池不可用（见主 README 未解决第 2 条）。
-- **`raid6_pq` 历史坑**：6.0 时代加载 `raid6_pq.ko` 会死机，曾用只导出 3 个符号的 `raid6_shim.ko` 绕过；若为 6.18 补 btrfs 需重新评估。
+- **btrfs 需补丁**：`BTRFS_FS` 默认 select `BLK_CGROUP_PUNT_BIO`，会改变运行内核符号 CRC → 用 `0002-btrfs-module-without-blkcg-punt.patch` 绕过；`raid6_pq` 在 6.18 上加载稳定（6.0 时代的死机未复现）。
+- **MD lockless bitmap 不兼容**：6.18 的 `md-llbitmap` 只认 bitmap superblock `version=6`，fnOS 自带新版 mdadm 写出的是 `0x02020206`（lockless new-major）→ 重启后 `mdadm --assemble` 报 `invalid bitmap file superblock`；用 `mdadm --assemble --update=no-bitmap /dev/md0 /dev/sda18` 去掉内部 bitmap 即可（单盘 raid1 本来也不需要 bitmap）。

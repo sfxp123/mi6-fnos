@@ -7,9 +7,10 @@
 | 项 | 值 |
 |---|---|
 | 运行内核 | `6.18.0-mi6-618 #13`（2026-12-25 18:20 编译） |
-| 根文件系统 | `/dev/sda17` → ext4，52 GB |
+| 根文件系统 | `/dev/sda17` → ext4，18 GB（已缩容，从原 52 GB 分出 sda18） |
 | 系统 | Debian 12 + 飞牛 fnOS `trim 1.2.1011`（非官方硬件移植） |
-| 存储池（**临时伪装，未真正解决**） | `/dev/loop0` → `/opt/fnos-vol1.img`（10 G ext4），挂 `/vol1` |
+| 数据分区 | `/dev/sda18`（34.6 GB，GPT `fnosdata`）——fnOS 面板真实建池用的空闲分区 |
+| 存储池（**fnOS 面板真实创建**） | md0（raid1 单盘，sda18）→ LVM `trim_411b3d4b_e298_4d1e_932c_ea8e6ce698b4` → btrfs，挂 `/vol1` 35 G |
 | 面板 | `http://192.168.123.112:5666`（WiFi）/ `http://10.55.0.1:5666`（USB ECM） |
 | 管理 | `ssh -p 2022 -i ~/.ssh/id_ed25519_mi6 admin@10.55.0.1` |
 | 编解码 | `/dev/video0` = Venus encoder，`/dev/video1` = Venus decoder |
@@ -56,25 +57,33 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
    - 注意：为保持运行内核符号 CRC 不变（避免重刷 boot.img），**未启用** `CONFIG_BLK_CGROUP_PUNT_BIO`，改用补丁 `patches/0002-btrfs-module-without-blkcg-punt.patch`（Kconfig 去掉 select + `bio.c` 直接 `submit_bio`）。`raid6_pq` 在 6.18 上加载正常（6.0 时代死机问题未复现）。
    - 产物：`kernel/prebuilt/btrfs-modules-6.18.0-mi6-618.tar.gz`，配置：`kernel/config-6.18.0-mi6-618-with-btrfs`。
 8. **无按键运维链路**：USB ECM `10.55.0.1` + SSH 2022（key-only），`systemctl reboot bootloader` 与 TWRP/OEM fastboot boot 均可无按键进入，固件只通过 `fastboot boot` 在 RAM 运行，**未改写任何分区**。
+9. **MD 内核模块补齐（2026-12-29）**：fnOS 面板建存储池后端用 `mdadm` 建 Basic（单盘 RAID1），需要 `md_mod`/`raid1`/`linear`/`raid0`。已用 `scripts/config --module BLK_DEV_MD --enable MD_BITMAP --enable MD_LLBITMAP --module MD_RAID1 --module MD_LINEAR --module MD_RAID0` 编出模块并安装到 `/lib/modules/6.18.0-mi6-618/kernel/drivers/md/`，`/etc/modules-load.d/mi6-md.conf` 开机自动加载；产物 `kernel/prebuilt/md-modules-6.18.0-mi6-618.tar.gz`，配置 `kernel/config-6.18.0-mi6-618-with-btrfs-md`。
+10. **根分区缩容 + 新增数据分区**：TWRP 下清理 sda17 上遗留的旧 Ubuntu 根目录/旧 fnOS 根 `/opt/fnos-root`/`/opt/fnos-storage.img`，`e2fsck`+`resize2fs` 后 `sfdisk` 把 sda17 缩到 18 G、新增 `sda18`（start 4833280，34.6 G，GPT `fnosdata`）；两次重启正常。GPT 备份：设备 `/opt/sda-gpt-20261229.bak`、仓库 `sda-gpt-20261229.bak`。
+11. **fnOS 面板真实建池成功并重启自动装配（2026-12-29）**：在浏览器登录面板走完「系统设置→存储空间管理→创建存储空间」（Btrfs / 选 sda / Basic / admin / 密码 → 开始格式化），后端在 sda18 上建 md0 + LVM + btrfs，`trim.mount` 表写入 `uuid=trim_411b3d4b_e298_4d1e_932c_ea8e6ce698b4-0`，挂载 `/vol1`（35 G，子卷 1000）。重启后 md0、`/vol1` 均自动装配挂载。
+   - **关键坑 1**：`trim_open_gateway` 未启动时建池向导报 errno 266240（前端“该App未安装或未启动”），`systemctl enable --now trim_open_gateway` 解决。
+   - **关键坑 2**：重启后 md0 装配失败 `invalid bitmap file superblock`——fnOS 自带新版 mdadm 写出的内部 bitmap 是 lockless 格式（`0x02020206`），6.18 内核 `md-llbitmap` 只认 `version=6`。修复：`mdadm --assemble --update=no-bitmap /dev/md0 /dev/sda18` 去掉内部 bitmap（持久化改盘），之后 `--scan`/开机自动装配正常。
+   - **关键坑 3**：`trim_init.service` 此前被 disable（早期 loop 方案遗留），导致 `/vol1` 不自动挂载；`systemctl enable trim_init` 后由 fnOS 自己挂载 `/vol1`。
+   - 旧 `/opt/fnos-vol1.img`（10 G loop 镜像）已停用并删除，测试视频已迁到 `/vol1/1000`。
 
 ### fnOS（trim 1.2.1011）
 
-9. **面板可用**：`nginx` + `trim_*` 服务、PostgreSQL 15、`network_service`、`accountsrv`、`trim_license` 等启动正常，5666 可登录、可进初始化向导。
-10. **应用中心恢复可用（存储仅为绕过，见"未解决"第 1 条）**：根因是 PostgreSQL `trim` 库 `mount` 表为空（`/vol1` 未登记），导致 `sysinfo_service` 报 `Failed to check storage states, ret:9`、应用中心 `Code 20001`。插入 `mount` 记录 + 重启 `sysinfo_service` 后（SQL 见 `fnos/fix-vol1-mount.sql`）报错消失，`appcenter-cli install trim.media -v 1` 成功——**但这只是骗过应用中心，fnOS 仍不具备真实的存储池管理能力**。
-11. **影视应用安装运行**：`trim.media 0.9.9` 状态 running，媒体服务 `trim-media` 监听 8005。
-12. **mediasrv 硬解开关真正生效**：`/usr/trim/etc/mediasrv.conf` 必须写完整结构才会被接受：
+12. **面板可用**：`nginx` + `trim_*` 服务、PostgreSQL 15、`network_service`、`accountsrv`、`trim_license` 等启动正常，5666 可登录、可进初始化向导。
+13. **应用中心可用（早期曾靠手工登记）**：早期 `mount` 表为空导致 `sysinfo_service` 报 `Failed to check storage states, ret:9`、应用中心 `Code 20001`，曾用 `fnos/fix-vol1-mount.sql` 手工 INSERT 绕过；现在 `mount` 表由 fnOS 真实建池写入，`appcenter-cli install trim.media -v 1` 已正常安装。
+14. **影视应用安装运行**：`trim.media 0.9.9` 状态 running，媒体服务 `trim-media` 监听 8005。
+15. **mediasrv 硬解开关真正生效**：`/usr/trim/etc/mediasrv.conf` 必须写完整结构才会被接受：
     `gpu.selectedGpuList:[{"sequence":1,"vendorId":65535,"deviceId":0}]`（Generic V4L2 设备标识）。
     日志验证：`v4l2 mem2mem in working, decoder '/dev/video1', encoder '/dev/video0'` + `gpu enable: true, selected sequence list: [1]`。
-13. **共享文件夹与应用授权打通**：手工建立 `/vol1/Media` 共享文件夹（`trim.fileshare` + POSIX ACL），并给影视（uid 994）授权；影视"添加媒体库"界面已能列出并选中文件夹。
+16. **共享文件夹与应用授权打通**：手工建立 `/vol1/Media` 共享文件夹（`trim.fileshare` + POSIX ACL），并给影视（uid 994）授权；影视"添加媒体库"界面已能列出并选中文件夹。
+17. **「网络设置」「SSH」页面不可用已修（2026-12-29）**：根因是 `/etc/systemd/system/network_service.service` 被 mask 成 `/dev/null`（早期移植遗留），`/run/trim_app_cgi/network` 套接字缺失，面板 `appcgi.network.net.list` 请求 30s 超时。恢复单元（`ExecStart=/usr/trim/bin/network_service`）并 `systemctl enable --now network_service` 后套接字恢复、页面可用。备份：设备 `/opt/network_service.service.masked-20261227`。
 
 ---
 
 ## 三、未解决（当前阻塞点）
 
-1. **存储空间未解决（内核 btrfs 已补齐，fnOS 建池/管理仍未打通）**
-   - 真实现状：fnOS 面板「添加存储空间」仍然不可用，无法建立、扩容、管理任何存储池；`/vol1` 是 `/opt/fnos-vol1.img`（10 G ext4 镜像文件）+ `losetup` + `mi6-vol1.service` 手工挂载，`/etc/fstab` 中为 `noauto`、系统自带 `vol1.mount` 已 mask，`trim.mount` 里的记录也是手工插入的。
-   - 已补齐：6.18 内核的 btrfs 模块及依赖已编译安装并验证可用（见"已解决"第 7 条），`mkfs.btrfs` 与挂载读写正常。
-   - 待办：验证/打通 fnOS 面板的新建存储池流程（需要空闲块设备或分区；设备 eMMC 分区已全部分配，下一步可评估用 loop 文件模拟块设备、或缩小/重排分区给 fnOS 做数据盘）。
+1. **存储空间：内核与建池已打通，仅剩“新卷里旧应用数据缺失”的收尾**
+   - 已打通：btrfs + md 模块补齐（第 7、9 条）→ sda17 缩容 + sda18 空闲分区（第 10 条）→ 面板向导真实建池成功、重启后 md0 与 `/vol1` 自动装配挂载（第 11 条）。当前 `/vol1` 是 md0 上 LVM+btrfs（35 G），非 loop 镜像。
+   - 残余：旧 `/opt/fnos-vol1.img`（已删）里的 docker/应用元数据未迁移，旧 `/vol1/Media` 共享文件夹记录与新卷 `/vol1/1000/视频` 不一致；影视等应用需按新路径重新授权/建媒体库。
+   - 已知瑕疵：md0 的 lockless bitmap 被 `--update=no-bitmap` 去掉（该尺寸单盘阵列无需 bitmap）；`vol1.mount` 曾被 mask 现已 unmask，目前由 `trim_init.service` 挂 `/vol1`。
 
 2. **影视添加媒体库最终失败**（当前最大阻塞）
    - 现象：能选中文件夹，点"添加"无任何反应。

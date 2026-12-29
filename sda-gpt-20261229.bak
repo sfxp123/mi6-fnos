@@ -1,0 +1,26 @@
+label: gpt
+label-id: 98101B32-BBE2-4BF2-A06E-2BB33D000C20
+device: /dev/sda
+unit: sectors
+first-lba: 6
+last-lba: 13895674
+table-length: 32
+sector-size: 4096
+
+/dev/sda1 : start=           6, size=           2, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=960BC45A-A21F-76D6-FC8E-7F1A3104B340, name="switch"
+/dev/sda2 : start=           8, size=           8, type=2C86E742-745E-4FDD-BFD8-B6A7AC638772, uuid=01A2F6BD-2904-2CF1-6D2E-14E0485B38B6, name="ssd"
+/dev/sda3 : start=          16, size=         112, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=1AB4E508-B0BC-FC27-2B36-01EA36304288, name="bk1"
+/dev/sda4 : start=         128, size=          64, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=1D470649-067C-DCDA-358A-21D1AB40AC42, name="bk2"
+/dev/sda5 : start=         192, size=          64, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=86BC05A8-50E6-6F53-E918-3F24556EB8A2, name="bk3"
+/dev/sda6 : start=         256, size=         128, type=DE7D4029-0F5B-41C8-AE7E-F6C023A02B33, uuid=B7078221-9522-0F2F-1B69-DFD49112C604, name="keystore"
+/dev/sda7 : start=         384, size=         128, type=91B72D4D-71E0-4CBF-9B8E-236381CFF17A, uuid=7CEC1807-F435-7203-B205-64EA685255AB, name="frp"
+/dev/sda8 : start=         512, size=         512, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=EFAEC4D7-90A7-CE1A-44E7-7367A8B3B2A9, name="bk4"
+/dev/sda9 : start=        1024, size=        1024, type=82ACC91F-357C-4A68-9C8F-689E1B1A23A1, uuid=63E62782-A30B-0C58-699A-FBB7A470B1DC, name="misc"
+/dev/sda10 : start=        2048, size=        2048, type=BC0330EB-3410-4951-A617-03898DBE3372, uuid=D43EE7BF-4AA7-1DB0-E120-BC7A9DF00056, name="logfs"
+/dev/sda11 : start=        4096, size=        4096, type=C549751F-0A51-4334-A85E-7D3F4FDB3127, uuid=401F91EE-504E-88BD-D7C2-D61C6004A9A5, name="oops"
+/dev/sda12 : start=        8192, size=        4096, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=E91E5363-3E8E-FAF2-DCD7-D9B14A736BA3, name="bk5"
+/dev/sda13 : start=       12288, size=        4096, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=62993432-C1C7-15BF-1870-75C9BEE92EBB, name="bk6"
+/dev/sda14 : start=       16384, size=       16384, type=6C95E238-E343-4BA8-B489-8681ED22AD0B, uuid=33BE1BB5-FD32-8343-695B-A798CF5532E4, name="persist"
+/dev/sda15 : start=       32768, size=       16384, type=9D72D4E4-9958-42DA-AC26-BEA7A90B0434, uuid=581B5B92-E1AE-3897-9C8F-7E5C779A543F, name="recovery"
+/dev/sda16 : start=       49152, size=       65536, type=5594C694-C871-4B5F-90B1-690A6F68E0F7, uuid=ED23253B-1CA2-3BD6-AA05-9A105FBA72B1, name="cache"
+/dev/sda17 : start=      114688, size=    13780987, type=1B81E7E6-F50D-419B-A739-2AEEF8DA3335, uuid=0425CEE2-0904-CE75-BC0A-EBAA114E3429, name="userdata"
