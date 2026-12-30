@@ -2,7 +2,7 @@
 
 本仓库归档「小米 6（sagit / msm8998）刷入飞牛 fnOS（Debian 12）并换用主线 6.18 内核」这一阶段的**全部可复现材料**：内核改动补丁、构建脚本、构建配置、可烧写产物、fnOS 侧适配文件，以及**已解决 / 未解决清单**。
 
-状态日期：2026-12-29　设备：Xiaomi Mi 6（sagit，序列号 9b99c8a5）
+状态日期：2026-12-30　设备：Xiaomi Mi 6（sagit，序列号 9b99c8a5）
 
 | 项 | 值 |
 |---|---|
@@ -41,6 +41,9 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
 
 `0001-mi6-618-working-tree.patch` 是从**实际参与编译的源码树**（`/tmp/k618/work`）相对上游基线导出的完整 diff，共 24 个文件，覆盖 clk / gdsc、adreno / DPU / DSI、arm-smmu、venus（7 个文件）、ath10k、sagit 设备树等。
 
+**fnOS 侧补丁包（2026-12-30）**：<https://github.com/sfxp123/mi6-fnos/releases/tag/trimacl-shim-20261230>
+`mi6-fnos-trimacl-shim-20261230.tar.gz` —— trim ACL 兼容 shim 的源码、aarch64 产物、安装/回退脚本、两个 App 的 `service-setup`、mediasrv venus drop-in。
+
 ---
 
 ## 二、已解决（已实测验证）
@@ -77,6 +80,13 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
     日志验证：`v4l2 mem2mem in working, decoder '/dev/video1', encoder '/dev/video0'` + `gpu enable: true, selected sequence list: [1]`。
 16. **共享文件夹与应用授权打通**：手工建立 `/vol1/Media` 共享文件夹（`trim.fileshare` + POSIX ACL），并给影视（uid 994）授权；影视"添加媒体库"界面已能列出并选中文件夹。
 17. **「网络设置」「SSH」页面不可用已修（2026-12-29）**：根因是 `/etc/systemd/system/network_service.service` 被 mask 成 `/dev/null`（早期移植遗留），`/run/trim_app_cgi/network` 套接字缺失，面板 `appcgi.network.net.list` 请求 30s 超时。恢复单元（`ExecStart=/usr/trim/bin/network_service`）并 `systemctl enable --now network_service` 后套接字恢复、页面可用。备份：设备 `/opt/network_service.service.masked-20261227`。
+18. **trim ACL 兼容 shim（2026-12-30，关键补丁）**：主线 6.18 没有 fnOS 的 trim-acl（`system.trim_acl` xattr + 魔术 dirfd `faccessat` 协议），凡链接 `libtrimacl`/`libnperm` 的进程一碰权限即失败（`errno 95` / `bad file number`）。
+    用单文件 `LD_PRELOAD` shim 在用户态翻译 xattr 命名空间（`system.trim*`→`user.trim*`）并模拟 `-21586/-21582/-21576/-21575` 魔术 dirfd，**不改内核**。
+    已覆盖 17 个 systemd 单元（trim_main / trim_app_center / trim_upload / filestor_service / mediasrv / smbd …）+ trim.photos、trim.media 两个 App 的 `service-setup`。
+    源码/安装脚本/产物：[`fnos/trim-acl-shim/`](fnos/trim-acl-shim/)，Release `trimacl-shim-20261230`。
+19. **网页上传 / 应用授权恢复正常（2026-12-30）**：shim 生效后 `POST /app-center/v2/config/app/authorization-path` 由 500+panic 变为 **200**，`/vol1/1000/视频` 写入 `user.trim_acl`，`trim_upload`/`filestor_service`/`trim.photos` 的 ACL 判定不再报 `hasFileWriteAccess`；`trim-media` 的 `GET /v/api/v1/server/getAppAuthorizedDir` 能返回授权目录。
+20. **影视播放可用（2026-12-30，CPU 软解）**：由设备使用者自行绕通，`mediasrv.conf` 当前为 `gpu.enable=false` / `selectedGpuSequence=0`。硬解参数与日志保留在 `fnos/README.md` 第四节，供后续实验。
+21. **FN Connect 正常使用（2026-12-30）**：面板远程访问（fnOS 官方中转）已可用，无需公网端口映射。
 
 ---
 
@@ -87,14 +97,17 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
    - 残余：旧 `/opt/fnos-vol1.img`（已删）里的 docker/应用元数据未迁移，旧 `/vol1/Media` 共享文件夹记录与新卷 `/vol1/1000/视频` 不一致；影视等应用需按新路径重新授权/建媒体库。
    - 已知瑕疵：md0 的 lockless bitmap 被 `--update=no-bitmap` 去掉（该尺寸单盘阵列无需 bitmap）；`vol1.mount` 曾被 mask 现已 unmask，目前由 `trim_init.service` 挂 `/vol1`。
 
-2. **影视添加媒体库最终失败**（当前最大阻塞）
-   - 现象：能选中文件夹，点"添加"无任何反应。
-   - 证据：`POST /app-center/v1/config` 返回 **500**；`trim_app_center` 抛 panic：
-     `ConfigAppService.saveAuthorizationPaths` @ `app/core/service/appconfig.go:208`。
-   - 已排除：授权列表为空（已插入授权记录后界面可选）、没有共享文件夹（已建 `/vol1/Media`）。
-   - 下一步：反编译 `trim_app_center` 看 `saveAuthorizationPaths` 在等待哪类数据（很可能是共享文件夹/用户组 ACL 的配套记录不完整）。
+2. **影视「建媒体库」API 仍被服务端判权拒绝**（当前唯一硬阻塞）
+   - 现象：界面能选目录；直接调 `PUT /v/api/v1/mdb/create` 返回 `{"code":-5,"msg":"Permission Error"}`。
+   - 已排除：授权目录（appcenter 已返回 `list=[/vol1/1000/视频], perm=1`）、trim-acl（xattr 已落盘、`check_perm` 语义正确）。
+   - 证据：strace `trim-media` 收到请求后只做 `faccessat(AT_FDCWD,"/vol1/1000/视频",F_OK)=0`，向 rpc_broker 取
+     `GET /rpc/v1/sysconfig/app/auth-path?appName=trim.media&notCheckPermission=true` 并正常拿到目录列表，
+     **此后没有任何失败的文件系统调用**就直接返回 -5 → 卡点在影视自身判权分支（`user_permission`/`user_source`/媒体库权限模型）。
+   - 影响面：仅是「建库」这一步；播放已由使用者用其它方式绕通（见第 20 条）。
 
-3. **Venus 转码链路未端到端验证**：mediasrv 已识别并启用 Venus，但尚未用真实播放触发转码来确认 `/dev/video0|1` 被占用（`docs/venus-NOTES-20261226.txt` 记录了 12-26 对 Venus HFI 的取证：固件曾停在 SESSION_INIT 之前，属更深层问题；当前的 `gpu enable:true` 只证明编码器被识别，不等于转码一定走硬件）。
+3. **硬解（Venus 转码）未端到端验证**：mediasrv 能识别并启用 Venus（`gpu enable: true, selected sequence list: [1]`），
+   但当前实际播放走 CPU 软解（`gpu.enable=false`）。`docs/venus-NOTES-20261226.txt` 记录了 12-26 对 Venus HFI 的取证：
+   固件曾停在 SESSION_INIT 之前，属更深层问题；`gpu enable:true` 只证明编解码器被识别，不等于转码走硬件。
 
 4. **fnOS 面板局部功能未验证 / 已知瑕疵**：应用入口图标与权限（`users/groups.permset` 全 0）、RAID、风扇与温度、UPS、快照等；`/etc/passwd` 存在 uid 1000 重复（admin 与 sagit）历史遗留。
 
@@ -135,6 +148,13 @@ fnos/
   README.md                            fnOS 侧现状、修复动作与已知问题
   fix-vol1-mount.sql                   存储空间登记修复（"没有存储空间"）
   device-units-and-configs.tar.gz      设备导出的 mi6-* 单元、mediasrv.conf、fstab
+  trim-acl-shim/                       ★ trim ACL 用户态兼容 shim（上传/授权/共享的公共根因）
+    README.md                          原理、魔术 dirfd 表、安装/回退、验证、已知限制
+    src/trim_acl_shim.c                单文件源码（xattr 翻译 + acl_check + dirfd 模拟）
+    dist/libtrim_acl_shim.so           已编译 aarch64 产物
+    build.sh / install.sh              设备上编译 / 安装（17 个 drop-in + 2 个 App 启动脚本）
+    service-setup/*.service-setup      已注入 LD_PRELOAD 的 photos/media 启动脚本
+    systemd/mediasrv-mi6-venus.conf    mediasrv 依赖 venus（硬解时用）
 ```
 
 ---
@@ -142,9 +162,10 @@ fnos/
 ## 五、安全与回滚
 
 - 设备全程 RAM 运行：`fastboot boot` 不改分区；TWRP 作为救援环境已验证可无按键进入。
-- 备份位置（设备）：`/opt/boot-pre-v6/v7/v8.img`、`/data/backup/*`、`/opt/trim-db-backup-20261229.sql`、`/opt/appcenter-backup-20261229.sql`、`/opt/mediasrv.conf.rollback-20261229`。
+- trim ACL shim 回退：`cd fnos/trim-acl-shim && bash install.sh --rollback`（删除 drop-in 并还原两个 App 的 `service-setup`），原始文件在设备 `/opt/shim-backup-20261230/`。
+- 备份位置（设备）：`/opt/boot-pre-v6/v7/v8.img`、`/data/backup/*`、`/opt/trim-db-backup-20261229.sql`、`/opt/appcenter-backup-20261229.sql`、`/opt/mediasrv.conf.rollback-20261229`、`/opt/shim-backup-20261230/`。
 - WiFi 回滚：`systemctl disable mi6-mss-quiet mi6-wifi-watchdog.timer`，`echo enabled > /sys/class/remoteproc/remoteproc0/recovery`。
-- 仓库内**不含**任何 WiFi 密码、SSH 私钥、fnOS 账号口令。
+- 仓库内**不含**任何 WiFi 密码、SSH 私钥、fnOS 账号口令、面板 token。
 
 ## 六、相关仓库
 

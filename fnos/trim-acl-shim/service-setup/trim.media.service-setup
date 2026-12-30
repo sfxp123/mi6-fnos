@@ -1,0 +1,125 @@
+### Generic variables and functions
+### -------------------------------
+
+
+PACKAGE_BASE=${TRIM_APPDEST}
+SVC_CWD="${PACKAGE_BASE}"
+TRIMMEDIA_BIN="${PACKAGE_BASE}/trim-media"
+
+# 本服务的socket文件
+SOCKET_FILE=/var/run/mediasrv.socket
+# 本服务的端口号
+PORT=8005
+HOST="localhost"
+PORT_OPT="--port=${PORT}"
+STATIC_OPT="--static=${PACKAGE_BASE}"
+
+# ITEM_OPT="--item="
+# SUBTITLE_OPT="--subtitle="
+
+APPNAME_OPT="--trim-appname=${TRIM_APPNAME}"
+USERNAME_OPT="--trim-username=${TRIM_USERNAME}"
+
+ROOT_OPT="--root=${TRIM_PKGVAR}" # 业务数据目录
+SRV_LOG_OPT="--log-dir=${TRIM_PKGVAR}/logs" # 业务日志目录
+META_OPT="--meta=${TRIM_PKGMETA}" # 业务元数据目录
+
+# start-stop-status script redirect stdout/stderr to LOG_FILE
+# LOG_FILE="${PACKAGE_BASE}/logs/${TRIM_APPNAME}.log"
+
+# Service command has to deliver its pid into PID_FILE
+PID_FILE="${TRIM_PKGVAR}/${TRIM_APPNAME}.pid"
+
+### Package specific variables and functions
+### ----------------------------------------
+
+export LD_PRELOAD=/usr/trim/lib/libtrim_acl_shim.so
+SERVICE_COMMAND[0]="${TRIMMEDIA_BIN} ${PORT_OPT} ${ROOT_OPT} ${META_OPT} ${STATIC_OPT} ${APPNAME_OPT} ${USERNAME_OPT} ${SRV_LOG_OPT}"
+
+
+
+# 安装用 - start
+#   install_init
+validate_preinst(){
+    echo "validate_preinst"
+}
+service_preinst(){
+    echo "service_preinst"
+}
+#  install_callback
+service_postinst(){
+    echo "service_postinst"
+}
+# 安装用 - end
+
+
+
+# 卸载用 - start
+#   uninstall_init
+service_preuninst(){
+    echo "service_preuninst"
+}
+#  uninstall_callback
+service_postuninst(){
+    echo "service_postuninst"
+}
+# 卸载用 - end
+
+
+
+# 升级用 - start
+#  upgreade_init
+validate_preupgrade(){
+    echo "validate_preupgrade"
+}
+service_preupgrade(){
+    echo "service_preupgrade"
+}
+service_save(){
+    echo "service_save"
+}
+
+#  upgreade_callback
+service_restore(){
+    echo "service_restore"
+}
+service_postupgrade(){
+    echo "service_postupgrade"
+}
+# 升级用 - end
+
+
+
+# 启动服务
+service_prestart(){
+	echo "service_prestart"
+}
+
+# 停止服务
+service_poststop(){
+	echo "service_poststop"
+}
+
+### -- functions -- ###
+
+# 检查mediasrv socket
+check_mediasrv_socket() {
+    echo "call func: check_mediasrv_socket"
+    # 检查是否有mediasrv socket文件
+    if [ ! -e "$SOCKET_FILE" ]; then
+        echo "Not found: $SOCKET_FILE" >> $TRIM_TEMP_LOGFILE
+        exit 1
+    fi
+
+    echo "  mediasrv socket is available"
+}
+
+# 检查volumn目录
+# check_dir() {
+# 	echo "call func: check_dir"
+# 	# 检查SRV_LOG_OPT
+# 	if [ ! -d "${PACKAGE_BASE}/logs" ]; then
+# 		echo "  create logs dir"
+# 		mkdir -p "${PACKAGE_BASE}/logs"
+# 	fi
+# }

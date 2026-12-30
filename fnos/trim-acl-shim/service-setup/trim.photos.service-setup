@@ -1,0 +1,116 @@
+#!/bin/bash
+### Generic variables and functions
+### -------------------------------
+PACKAGE_BASE=${TRIM_APPDEST}
+BIN_FILE="${PACKAGE_BASE}/trim-photos"
+vol=$(echo $TRIM_PKGMETA | cut -d '/' -f2)
+
+# 本服务的端口号
+
+#PORT=8006
+HOST="localhost"
+export LD_LIBRARY_PATH=/usr/trim/lib/photosrv
+export APP_STORAGE_DEFAULT__VOL="${vol}"
+
+PID_FILE="${TRIM_PKGVAR}/${TRIM_APPNAME}.pid"
+
+### Package specific variables and functions
+### ----------------------------------------
+export MALLOC_ARENA_MAX=3 
+export APP_DISKCACHE_ENABLED=true 
+export APP_FMONITOR_ENABLED=true
+export APP_TASK_DISABLED=false 
+export LD_PRELOAD=/usr/trim/lib/libtrim_acl_shim.so
+SERVICE_COMMAND="${BIN_FILE}"
+
+# 安装用 - start
+#   install_init
+validate_preinst(){
+    echo "validate_preinst"
+}
+
+service_preinst(){
+    echo "service_preinst"
+}
+
+#  install_callback
+service_postinst(){
+  echo "service_postinst"
+	check_dir
+}
+# 安装用 - end
+
+# 卸载用 - start
+#   uninstall_init
+service_preuninst(){
+    echo "service_preuninst"
+}
+#  uninstall_callback
+service_postuninst(){
+    echo "service_postuninst"
+}
+# 卸载用 - end
+
+# 升级用 - start
+#  upgreade_init
+validate_preupgrade(){
+    echo "validate_preupgrade"
+}
+service_preupgrade(){
+    echo "service_preupgrade"
+}
+service_save(){
+    echo "service_save"
+}
+
+#  upgreade_callback
+service_restore(){
+    echo "service_restore"
+}
+service_postupgrade(){
+    echo "service_postupgrade"
+    check_dir
+}
+# 升级用 - end
+
+# 启动服务
+service_prestart(){
+    echo "service_prestart"
+#    check_port
+}
+
+# 停止服务
+service_poststop(){
+	echo "service_poststop"
+}
+
+# 检查volumn目录
+check_dir() {
+	echo "call func: check_dir"
+	# 检查SRV_LOG_OPT
+	if [ ! -d "${TRIM_PKGVAR}/logs" ]; then
+		echo "  create logs dir"
+		mkdir -p "${TRIM_PKGVAR}/logs"
+	fi
+
+	# 检查SRV_LOG_OPT
+    if [ ! -d "${TRIM_PKGVAR}/index" ]; then
+        echo "  create index dir"
+        mkdir -p "${TRIM_PKGVAR}/index"
+    fi
+	
+	if [ ! -d "${TRIM_PKGMETA}/data" ]; then
+        echo "  create data dir"
+        mkdir -p "${TRIM_PKGMETA}/data"
+    fi
+
+  if [  -d "${TRIM_PKGVAR}/db" ]; then
+        mv ${TRIM_APPDEST}/system.db ${TRIM_PKGVAR}/db/
+    fi
+
+	if [ ! -d "${TRIM_PKGVAR}/db" ]; then
+        echo "  create db dir"
+        mkdir -p "${TRIM_PKGVAR}/db"
+        mv ${TRIM_APPDEST}/*.db* ${TRIM_PKGVAR}/db/
+    fi
+}

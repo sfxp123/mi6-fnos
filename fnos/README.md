@@ -26,18 +26,47 @@
 
 **残余收尾**：旧 `/opt/fnos-vol1.img`（10 G loop 镜像）已删，其 docker/应用元数据未迁；旧 `/vol1/Media` 共享文件夹记录与新卷 `/vol1/1000/视频` 不一致，影视需按新路径重新授权/建媒体库。
 
-## 二、影视（trim.media 0.9.9）
+## 二、trim ACL 兼容 shim（2026-12-30；网页上传/授权/共享的公共根因）
 
-- 安装/启动正常（`appcenter-cli list` → running），后端 `trim-media` 监听 8005，SQLite 数据库在 `/usr/local/apps/@appdata/trim.media/database/`。
-- **阻塞**：添加媒体库时点"添加"无反应。
-  - 前端实际调用 `POST /app-center/v1/config` → 500；
-  - `trim_app_center` panic：`ConfigAppService.saveAuthorizationPaths` @ `app/core/service/appconfig.go:208`；
-  - 已试过并排除：授权列表为空（插入 `appcenter.app_authorization_path` 后界面可选文件夹）、缺少共享文件夹（已建 `/vol1/Media` 并登记 `trim.fileshare` + ACL）。
-- 相关表：`appcenter.app_authorization_path(app_id,path)`、`appcenter.app_user_authorization_path(app_id,uid,path,perm,trimacl_perm)`、`trim.fileshare(id,path,name,uid,share_id)`。
+详见 [trim-acl-shim/README.md](trim-acl-shim/README.md)。一句话：主线 6.18 没有 fnOS 的 trim-acl
+（`system.trim_acl` xattr + 魔术 dirfd `faccessat` 协议），凡链接 `libtrimacl`/`libnperm` 的功能都会失败。
+用 `LD_PRELOAD` 的 `libtrim_acl_shim.so` 在用户态翻译 xattr 命名空间并模拟魔术 dirfd，**不改内核**。
 
-## 三、mediasrv 硬解配置（已生效）
+已覆盖 17 个 systemd 单元（trim_main / trim_app_center / trim_upload / filestor_service / mediasrv / smbd …）
+以及 trim.photos、trim.media 两个 App 的启动脚本。
 
-文件：`/usr/trim/etc/mediasrv.conf`
+实测：
+
+- 应用中心保存授权目录：`POST /app-center/v2/config/app/authorization-path` → **200**（此前 500 + panic），
+  `/vol1/1000/视频` 写入 `user.trim_acl`（allow admin rwx），error.log 的 `bad file number` 不再新增；
+- `trim-media` 的 `GET /v/api/v1/server/getAppAuthorizedDir` 能返回授权目录（此前超时/为空）；
+- 网页上传路径（trim_upload / filestor / trim.photos）的 ACL 判定不再报 `hasFileWriteAccess`。
+
+## 三、影视（trim.media 0.9.9）
+
+- 安装/启动正常，后端 `trim-media` 监听 8005，数据库在 `/usr/local/apps/@appdata/trim.media/database/`。
+- 授权目录已打通（见上节），影视界面可列出 `/vol1/1000/视频`。
+- **播放：已由使用者自行绕通，走 CPU 软解**（`mediasrv.conf` 中 `gpu.enable=false`、`selectedGpuSequence=0`）。
+  性能/功耗按软解预期；硬解参数保留在下一节，供后续实验。
+- **遗留**：`PUT /v/api/v1/mdb/create`（建媒体库）仍返回 `{"code":-5,"msg":"Permission Error"}`。
+  strace 证明 trim-media 在拿到 `GET /rpc/v1/sysconfig/app/auth-path?...&notCheckPermission=true`
+  的正确返回（`list=[/vol1/1000/视频]`）后**没有再发生任何失败的文件系统调用**就直接返回 -5，
+  因此卡点不在 trim-acl，而在影视自身的判权分支，待后续逆向确认。
+- 相关表：`appcenter.app_authorization_path(app_id,path)`、`appcenter.app_user_authorization_path(...)`、
+  `trim.fileshare(...)`、`trimmedia.db` 的 `user` / `user_permission` / `user_source`。
+
+## 四、mediasrv 硬解参数（保留，当前实际用软解）
+
+**当前生效配置**（软解）：
+
+```json
+{"cpu":{"allowDecoding":true},
+ "cache":"/vol1/mediasrv.transcode",
+ "gpu":{"enable":false,"selectedGpuSequence":0,
+        "selectedGpuList":[{"sequence":1,"vendorId":65535,"deviceId":0}]}}
+```
+
+**硬解验证过的配置**（想再试硬解时改回去）：
 
 ```json
 {"cpu":{"allowDecoding":true},
@@ -48,9 +77,9 @@
 
 要点：
 
-- 只写 `gpu.enable=true` 会被启动流程回写为 `false`；`selectedGpuList` 必须是与 `vendorId/deviceId/sequence` 的对象数组。
+- 只写 `gpu.enable=true` 会被启动流程回写为 `false`；`selectedGpuList` 必须是含 `vendorId/deviceId/sequence` 的对象数组。
 - Generic V4L2（Qualcomm Venus）的标识为 `vendorId=65535, deviceId=0`。
-- 生效日志：
+- 硬解被识别时的日志（已实测出现过）：
 
 ```
 v4l2 mem2mem in working, decoder '/dev/video1', encoder '/dev/video0', dec 0x7f, enc 0x37
@@ -58,17 +87,19 @@ gpu in working, device_id 0, device 'Mem2Mem Video Codec', vendor 'Generic V4L2'
 gpu enable: true, selected sequence list: [1]
 ```
 
-- 回滚备份：`/opt/mediasrv.conf.rollback-20261229`（`gpu.enable=false`、cache 在 `/tmp`）。
-- 注意：Venus v4l2 设备同一时刻只允许一个进程打开，调试硬解时请关闭 fnOS「硬件加速」开关，避免与 mediasrv 抢占。
-- 端到端（真实播放触发转码）尚未验证，监控脚本见 `../scripts/hwmon.sh`（同时可 `tail -F /usr/trim/logs/mediasrv.log`）。
+- `mediasrv` 需要 venus 先加载：`/etc/systemd/system/mediasrv.service.d/mi6-venus.conf`
+  （`After=` / `Wants=mi6-venus.service`，归档在 `trim-acl-shim/systemd/`）。
+- Venus v4l2 同一时刻只允许一个进程打开；调硬解时先关掉面板里的「硬件加速」，避免与 mediasrv 抢占。
+- 监控脚本 `../scripts/hwmon.sh`，或 `tail -F /usr/trim/logs/mediasrv.log` 观察 `gpu enable` 行。
 
-## 四、共享文件夹与授权（已建立，仍有阻塞）
+## 五、共享文件夹与授权
 
-- 共享文件夹：`/vol1/Media`（`trim.fileshare` 一行，`share_id=eb4bf977f00d48359b105829fd510803`），内含测试视频 `hwtest_720p.mp4`；ACL：`user:admin:rwx`、`user:trim-media:r-x`、`group:Users:r-x`。
-- 影视授权：`appcenter.app_authorization_path` 一行 `app_id=1, path=/vol1/Media`。
-- 现状：影视界面已能列出并选中该文件夹，但保存时触发上面的 appcenter panic。
+- 共享文件夹：`/vol1/Media`（`trim.fileshare` 一行），另有面板真实目录 `/vol1/1000/视频`。
+- 影视授权：`appcenter.app_authorization_path` / `authorization-paths` 接口
+  已能保存 `/vol1/1000/视频`（`perm=1`，`status=0`），ACL 由 shim 落到 `user.trim_acl`。
+- 旧的「保存授权 500 + appcenter panic」已随 shim 消失；剩下的只是影视自身建媒体库的判断（见第三节）。
 
-## 五、归档文件
+## 六、归档文件
 
 `device-units-and-configs.tar.gz`（绝对路径打包，解包后位于 `etc/`、`opt/`、`usr/` 下）：
 
@@ -83,9 +114,10 @@ gpu enable: true, selected sequence list: [1]
 | `/opt/mediasrv.conf.rollback-20261229` | 原始配置备份 |
 | `/etc/fstab` | 含 `/vol1` 的 `noauto` 记录 |
 
-## 六、备份位置（设备上）
+## 七、备份位置（设备上）
 
 - `/opt/trim-db-backup-20261229.sql`（`pg_dump trim`）
 - `/opt/appcenter-backup-20261229.sql`（`pg_dump appcenter`）
 - `/opt/mediasrv.conf.rollback-20261229`
+- `/opt/shim-backup-20261230/`（shim 安装前的 so / drop-in / service-setup 原文件）
 - `/data/backup/`（面板配置与数据库全量）
