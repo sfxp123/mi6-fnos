@@ -1,0 +1,14 @@
+[Unit]
+Description=Mi6 dedicated management sshd (port 2022, no PAM, key-only)
+After=network.target
+Before=multi-user.target
+
+[Service]
+ExecStartPre=/bin/mkdir -p /run/sshd
+ExecStartPre=/bin/chmod 0755 /run/sshd
+ExecStart=/usr/sbin/sshd -D -f /etc/mi6-ssh/sshd_config
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Route default traffic over USB link to host Mac (10.55.0.166) and set DNS
+After=network.target systemd-resolved.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mi6-usb-net.sh
+
+[Install]
+WantedBy=multi-user.target

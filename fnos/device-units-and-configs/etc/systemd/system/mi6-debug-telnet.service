@@ -1,0 +1,13 @@
+[Unit]
+Description=Temporary debug telnet root shell on port 2324/2325 and USB net keeper
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /usr/local/lib/mi6-usb-debug.sh
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=basic.target

@@ -1,0 +1,47 @@
+#!/bin/sh
+# mi6-wifi-guard: mitigate MPSS dog_hb induced WLAN firmware restarts.
+# Policy:
+#   - NEVER rmmod ath10k_snoc (reload makes probe fail with qmi board/chip id 0
+#     while the MSS is cycling, wlan0 disappears until reboot).
+#   - Only wpa_cli reassociate, or restart mi6-wifi / mi6-wifi-ip if the
+#     interface lost its address.
+#   - Cooldown between recovery attempts so we do not resonate with the ~18.2s
+#     MPSS dog_hb cycle.
+GW=${GW:-192.168.123.1}
+IFACE=${IFACE:-wlan0}
+LOG=${LOG:-/var/log/mi6-wifi-guard.log}
+INTERVAL=${INTERVAL:-12}
+COOLDOWN=${COOLDOWN:-75}
+fail=0
+last=0
+attempts=0
+
+say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+now() { date +%s; }
+
+say "start: iface=$IFACE gw=$GW interval=${INTERVAL}s cooldown=${COOLDOWN}s"
+while true; do
+    if ping -c 1 -W 2 "$GW" >/dev/null 2>&1; then
+        fail=0
+    else
+        fail=$((fail + 1))
+        say "ping $GW failed (#$fail)"
+        t=$(now)
+        if [ "$fail" -ge 2 ] && [ $((t - last)) -ge "$COOLDOWN" ]; then
+            last=$t
+            attempts=$((attempts + 1))
+            if ip -4 addr show dev "$IFACE" 2>/dev/null | grep -q "inet "; then
+                say "attempt $attempts: reassociate"
+                wpa_cli -i "$IFACE" reassociate >>"$LOG" 2>&1
+            else
+                say "attempt $attempts: iface lost ip, restart mi6-wifi + mi6-wifi-ip"
+                systemctl restart mi6-wifi.service >>"$LOG" 2>&1
+                sleep 6
+                systemctl restart mi6-wifi-ip.service >>"$LOG" 2>&1
+            fi
+            fail=0
+        fi
+    fi
+    sleep "$INTERVAL"
+done

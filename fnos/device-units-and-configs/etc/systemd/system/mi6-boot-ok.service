@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify network+sshd then clear boot-fail counter (else reboot)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'for i in $(seq 1 30); do if ip addr show wlan0 2>/dev/null | grep -q "192.168.123.112" && pgrep -x sshd >/dev/null 2>&1; then rm -f /.bootfail-count; sync; exit 0; fi; sleep 5; done; systemctl reboot'
+
+[Install]
+WantedBy=multi-user.target

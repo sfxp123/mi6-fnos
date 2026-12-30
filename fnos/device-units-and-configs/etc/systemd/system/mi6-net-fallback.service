@@ -1,0 +1,12 @@
+[Unit]
+Description=Force static IP on wlan0 if NetworkManager did not
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'sleep 30; ip link set wlan0 up 2>/dev/null; ip addr show wlan0 2>/dev/null | grep -q "192.168.123.112" || ip addr add 192.168.123.112/24 dev wlan0 2>/dev/null; ip route show default 2>/dev/null | grep -q . || ip route add default via 192.168.123.1 dev wlan0 2>/dev/null; true'
+
+[Install]
+WantedBy=multi-user.target

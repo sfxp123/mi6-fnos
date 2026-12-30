@@ -1,0 +1,11 @@
+[Unit]
+Description=Disarm mi6 early boot guards once local-fs is up
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo ok > /proc/mi6_guard 2>/dev/null; echo 1 > /proc/mi6_boot_ok 2>/dev/null; touch /boot-ok-flag; sync'
+
+[Install]
+WantedBy=basic.target

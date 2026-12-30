@@ -1,0 +1,13 @@
+[Unit]
+Description=Mi6 wall charger and USB data arbitration
+After=mi6-usb-gadget.service
+Wants=mi6-usb-gadget.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/mi6-charger-data-mode
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

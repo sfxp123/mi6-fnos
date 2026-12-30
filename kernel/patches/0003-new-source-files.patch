@@ -1,0 +1,343 @@
+diff --git a/drivers/misc/mi6_watchdog.c b/drivers/misc/mi6_watchdog.c
+new file mode 100644
+index 0000000..c6d59ab
+--- /dev/null
++++ b/drivers/misc/mi6_watchdog.c
+@@ -0,0 +1,34 @@
++#include <linux/init.h>
++#include <linux/hrtimer.h>
++#include <linux/ktime.h>
++#include <linux/proc_fs.h>
++#include <linux/reboot.h>
++
++static struct hrtimer tmr;
++static bool boot_ok;
++
++static enum hrtimer_restart mi6_tmr_fn(struct hrtimer *t)
++{
++    if (!boot_ok) {
++        pr_emerg("mi6_wd: 120s bring-up deadline exceeded, emergency_restart\n");
++        emergency_restart();
++    }
++    return HRTIMER_NORESTART;
++}
++
++static ssize_t ok_write(struct file *f, const char __user *b, size_t len, loff_t *o)
++{
++    boot_ok = true;
++    hrtimer_cancel(&tmr);
++    return len;
++}
++static const struct proc_ops ok_ops = { .proc_write = ok_write };
++
++static int __init mi6_wd_init(void)
++{
++    proc_create("mi6_boot_ok", 0222, NULL, &ok_ops);
++    hrtimer_setup(&tmr, mi6_tmr_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++    hrtimer_start(&tmr, ktime_set(120, 0), HRTIMER_MODE_REL);
++    return 0;
++}
++postcore_initcall(mi6_wd_init);
+diff --git a/init/mi6_boot_guard.c b/init/mi6_boot_guard.c
+new file mode 100644
+index 0000000..120c375
+--- /dev/null
++++ b/init/mi6_boot_guard.c
+@@ -0,0 +1,297 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Mi6 (sagit) early boot guard for bring-up:
++ * - Arms APPS hardware watchdog (0x17817000) in core_initcall, before drivers probe.
++ * - Pets from a kernel thread until userspace writes "ok" to /proc/mi6_guard.
++ * - Stops petting on panic or when deadline_sec uptime elapses -> WDT resets SoC.
++ * - Configures PMIC PON for WARM_RESET (DDR preserved) and recovery restart reason,
++ *   and deasserts PS_HOLD on controlled restart so recovery lands in TWRP.
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/io.h>
++#include <linux/mm.h>
++#include <linux/kthread.h>
++#include <linux/delay.h>
++#include <linux/proc_fs.h>
++#include <linux/uaccess.h>
++#include <linux/of.h>
++#include <linux/spmi.h>
++#include <linux/reboot.h>
++#include <linux/notifier.h>
++#include <linux/string.h>
++#include <linux/timekeeping.h>
++#include <linux/fs.h>
++
++extern struct atomic_notifier_head panic_notifier_list;
++
++#define WDT_PHYS    0x17817000UL
++#define WDT_RST     0x04
++#define WDT_EN      0x08
++#define WDT_STS     0x0c
++#define WDT_BARK    0x10
++#define WDT_BITE    0x14
++#define WDT_HZ      32765
++
++#define PSHOLD_PHYS 0x10ac000UL
++#define IMEM_RR_PHYS 0x146bf65cUL
++
++static int bite_sec = 25;
++module_param(bite_sec, int, 0444);
++static int deadline_sec = 180;
++module_param(deadline_sec, int, 0444);
++
++static void __iomem *g_wdt;
++static void __iomem *g_pshold;
++static void __iomem *g_imem_rr;
++static struct spmi_device *g_sdev; /* ref held forever once found */
++
++static atomic_t g_userspace_ok = ATOMIC_INIT(0);
++static atomic_t g_panic = ATOMIC_INIT(0);
++
++static void wdt_arm(u32 seconds)
++{
++    u32 ticks;
++    if (!g_wdt)
++        return;
++    if (seconds < 1) seconds = 1;
++    if (seconds > 30) seconds = 30;
++    ticks = seconds * WDT_HZ;
++    writel(0, g_wdt + WDT_EN);
++    wmb();
++    writel(1, g_wdt + WDT_RST);
++    writel(ticks, g_wdt + WDT_BARK);
++    writel(ticks, g_wdt + WDT_BITE);
++    writel(1, g_wdt + WDT_RST);
++    wmb();
++    writel(1, g_wdt + WDT_EN);
++    wmb();
++}
++
++static void wdt_pet(void)
++{
++    if (g_wdt) {
++        writel(1, g_wdt + WDT_RST);
++        wmb();
++    }
++}
++
++static void wdt_disarm(void)
++{
++    if (g_wdt) {
++        writel(0, g_wdt + WDT_EN);
++        wmb();
++    }
++}
++
++static void pmic_wr_mask(struct spmi_device *sdev, u16 reg, u8 mask, u8 val)
++{
++    u8 buf = 0;
++    int rc;
++    if (!sdev)
++        return;
++    rc = spmi_ext_register_readl(sdev, reg, &buf, 1);
++    if (rc)
++        return;
++    buf = (buf & ~mask) | (val & mask);
++    spmi_ext_register_writel(sdev, reg, &buf, 1);
++}
++
++/* poff_type: 0x01 = WARM_RESET, 0x07 = HARD_RESET; reason is PON restart enum */
++static void pon_config(struct spmi_device *sdev, u8 poff_type, u8 reason)
++{
++    if (!sdev)
++        return;
++    pmic_wr_mask(sdev, 0x85b, 0x80, 0x00);
++    udelay(200);
++    pmic_wr_mask(sdev, 0x85a, 0x0f, poff_type);
++    pmic_wr_mask(sdev, 0x85b, 0x80, 0x80);
++    pmic_wr_mask(sdev, 0x88f, 0xfe, reason << 1);
++}
++
++static void imem_set(u32 magic)
++{
++    if (g_imem_rr) {
++        writel(magic, g_imem_rr);
++        wmb();
++    }
++}
++
++static struct spmi_device *find_pmic0_sdev(void)
++{
++    struct device_node *np = NULL;
++    u32 reg0;
++    while ((np = of_find_compatible_node(np, NULL, "qcom,spmi-pmic")) != NULL) {
++        if (of_property_read_u32(np, "reg", &reg0) == 0 && reg0 == 0) {
++            struct spmi_device *sdev = spmi_find_device_by_of_node(np);
++            of_node_put(np);
++            return sdev;
++        }
++    }
++    return NULL;
++}
++
++static int guard_thread(void *unused)
++{
++    int pon_done = 0;
++    int timeout_logged = 0;
++
++    while (!kthread_should_stop()) {
++        if (!g_sdev)
++            g_sdev = find_pmic0_sdev();
++
++        if (atomic_read(&g_userspace_ok)) {
++            wdt_disarm();
++            if (g_sdev)
++                pon_config(g_sdev, 0x07, 0x20); /* restore HARD_RESET + NORMAL */
++            imem_set(0x77665501);
++            pr_info("mi6_guard: boot confirmed OK, watchdog disabled and PON restored\n");
++            return 0;
++        }
++
++        if (atomic_read(&g_panic)) {
++            msleep(500);
++            continue;
++        }
++
++        if (ktime_get_seconds() > deadline_sec) {
++            if (!timeout_logged) {
++                pr_warn("mi6_guard: deadline %ds exceeded without OK; stopping WDT pet for auto reset!\n",
++                        deadline_sec);
++                timeout_logged = 1;
++            }
++            msleep(1000);
++            continue;
++        }
++
++        wdt_pet();
++        if (g_sdev) {
++            if (!pon_done) {
++                pon_config(g_sdev, 0x01, 0x01); /* WARM_RESET + RECOVERY reason */
++                pon_done = 1;
++                pr_info("mi6_guard: PON set WARM_RESET+RECOVERY (85A=%02x 85B=%02x 88F=%02x)\n",
++                        ({ u8 _v = 0; spmi_ext_register_readl(g_sdev, 0x85a, &_v, 1); _v; }),
++                        ({ u8 _v = 0; spmi_ext_register_readl(g_sdev, 0x85b, &_v, 1); _v; }),
++                        ({ u8 _v = 0; spmi_ext_register_readl(g_sdev, 0x88f, &_v, 1); _v; }));
++            } else {
++                pmic_wr_mask(g_sdev, 0x88f, 0xfe, 0x02);
++            }
++            imem_set(0x77665502);
++        }
++        msleep(3000);
++    }
++    return 0;
++}
++
++static int mi6_panic_cb(struct notifier_block *nb, unsigned long val, void *arg)
++{
++    atomic_set(&g_panic, 1);
++    wdt_arm(15); /* 15s WDT backstop: let panic_timeout (5s) warm-reset to TWRP first */
++    if (g_sdev)
++        pon_config(g_sdev, 0x01, 0x01);
++    imem_set(0x77665502);
++    pr_emerg("mi6_guard: panic notified, 15s WDT backstop armed, PON warm-reset+recovery set\n");
++    return NOTIFY_DONE;
++}
++
++static int mi6_restart_cb(struct notifier_block *nb, unsigned long action, void *data)
++{
++    const char *cmd = data;
++    bool to_rec = atomic_read(&g_panic) || !atomic_read(&g_userspace_ok);
++    bool to_bl = false;
++    u8 reason, poff = 0x01;
++    u32 imem;
++
++    if (cmd) {
++        if (strstr(cmd, "recovery"))
++            to_rec = true;
++        if (strstr(cmd, "bootloader"))
++            to_bl = true;
++    }
++
++    if (to_bl) {
++        reason = 0x02; imem = 0x77665500;
++    } else if (to_rec) {
++        reason = 0x01; imem = 0x77665502;
++    } else {
++        reason = 0x20; imem = 0x77665501;
++    }
++
++    if (g_sdev)
++        pon_config(g_sdev, poff, reason);
++    imem_set(imem);
++    wmb();
++    mdelay(30);
++
++    pr_emerg("mi6_guard: restart_cb cmd='%s' rec=%d bl=%d pshold->0\n",
++             cmd ? cmd : "(null)", to_rec, to_bl);
++    if (g_pshold) {
++        writel(0, g_pshold);
++        wmb();
++        mdelay(500);
++    }
++    /* Fall through to PSCI handler if PS_HOLD deassert alone didn't reset. */
++    return NOTIFY_DONE;
++}
++
++static ssize_t guard_proc_read(struct file *f, char __user *buf, size_t len, loff_t *ppos)
++{
++    char tmp[128];
++    int n = snprintf(tmp, sizeof(tmp), "mi6_guard ok=%d panic=%d bite_sec=%d deadline=%d\n",
++                     atomic_read(&g_userspace_ok), atomic_read(&g_panic),
++                     bite_sec, deadline_sec);
++    return simple_read_from_buffer(buf, len, ppos, tmp, n);
++}
++
++static ssize_t guard_proc_write(struct file *f, const char __user *buf, size_t len, loff_t *ppos)
++{
++    char kbuf[32];
++    size_t n = len < sizeof(kbuf) - 1 ? len : sizeof(kbuf) - 1;
++    if (copy_from_user(kbuf, buf, n))
++        return -EFAULT;
++    kbuf[n] = '\0';
++    if (strstr(kbuf, "ok"))
++        atomic_set(&g_userspace_ok, 1);
++    return len;
++}
++
++static const struct proc_ops guard_fops = {
++    .proc_read = guard_proc_read,
++    .proc_write = guard_proc_write,
++    .proc_lseek = default_llseek,
++};
++
++static struct notifier_block mi6_panic_nb = {
++    .notifier_call = mi6_panic_cb,
++};
++
++static struct notifier_block mi6_restart_nb = {
++    .notifier_call = mi6_restart_cb,
++    .priority = 200, /* run before PSCI (priority 129) */
++};
++
++static int __init mi6_guard_init(void)
++{
++    bite_sec = clamp_val(bite_sec, 5, 30);
++    deadline_sec = clamp_val(deadline_sec, 30, 900);
++
++    g_wdt = ioremap(WDT_PHYS, 0x1000);
++    if (!g_wdt) {
++        pr_err("mi6_guard: failed to ioremap WDT\n");
++        return -ENOMEM;
++    }
++    g_pshold = ioremap(PSHOLD_PHYS, 0x10);
++    g_imem_rr = ioremap(IMEM_RR_PHYS, 0x10);
++
++    wdt_arm(bite_sec);
++    atomic_notifier_chain_register(&panic_notifier_list, &mi6_panic_nb);
++    register_restart_handler(&mi6_restart_nb);
++    proc_create("mi6_guard", 0644, NULL, &guard_fops);
++    kthread_run(guard_thread, NULL, "mi6-guard");
++
++    pr_info("mi6_guard: armed early boot WDT (bite=%ds deadline=%ds) at 0x%lx\n",
++            bite_sec, deadline_sec, WDT_PHYS);
++    return 0;
++}
++core_initcall(mi6_guard_init);

@@ -1,0 +1,13 @@
+[Unit]
+Description=Mount /vol1 loop image (fnOS data)
+After=local-fs.target systemd-udevd.service
+Before=docker.service filestor_service.service dockermgr.service dsmgr.service extdev_service.service imagesrv.service mediasrv.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/sbin/modprobe loop
+ExecStart=/bin/sh -c 'for i in $(seq 1 15); do grep -q " /vol1 " /proc/mounts && exit 0; L=$(losetup -f --show /opt/fnos-vol1.img 2>/dev/null); if [ -n "$L" ]; then /bin/mount.real -t ext4 "$L" /vol1 2>/dev/null && exit 0; losetup -d "$L" 2>/dev/null; fi; sleep 2; done; exit 0'
+
+[Install]
+WantedBy=multi-user.target

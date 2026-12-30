@@ -1,0 +1,15 @@
+[Unit]
+Description=Mi6 WiFi bringup (wpa_supplicant direct)
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 120); do [ -e /sys/class/net/wlan0 ] && break; m=$(grep -l "4080000.remoteproc" /sys/class/remoteproc/remoteproc*/name 2>/dev/null | head -1); if [ -n "$m" ] && [ "$(cat $(dirname $m)/state 2>/dev/null)" = running ] && [ "$(cat $(dirname $m)/recovery 2>/dev/null)" = disabled ]; then /sbin/modprobe ath10k_snoc 2>/dev/null; fi; sleep 1; done; exit 0'
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do if [ -e /sys/class/net/wlan0 ]; then ip link set wlan0 up 2>/dev/null; ip link set wlan0 address 4c:49:e3:5a:0b:50 2>/dev/null; if /usr/sbin/iw dev wlan0 set power_save off 2>/dev/null; then exit 0; fi; fi; sleep 1; done; exit 0'
+ExecStart=/sbin/wpa_supplicant -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant-wlan0.conf -D nl80211 -f /var/log/mi6-wpa.log
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do iw dev wlan0 link 2>/dev/null | grep -q "SSID" && break; sleep 1; done; ip addr add 192.168.123.112/24 dev wlan0 2>/dev/null; ip route show default 2>/dev/null | grep -q . || ip route add default via 192.168.123.1 dev wlan0 2>/dev/null; exit 0'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -57,6 +57,9 @@
 
 ## 四、mediasrv 硬解参数（保留，当前实际用软解）
 
+> 完整机制（GPU 驱动、Venus 节点/固件/内核改动、日志口径、再试硬解的步骤与回滚）见 [`GPU-HWDECODE.md`](GPU-HWDECODE.md)。
+> 当前软解有**两把锁**：下面的 `gpu.enable=false` / `selectedGpuSequence=0`，以及 `mediasrv.service.d/zz-no-venus-gpu.conf` 的 `InaccessiblePaths=/dev/video0 /dev/video1`。
+
 **当前生效配置**（软解）：
 
 ```json
@@ -101,18 +104,26 @@ gpu enable: true, selected sequence list: [1]
 
 ## 六、归档文件
 
-`device-units-and-configs.tar.gz`（绝对路径打包，解包后位于 `etc/`、`opt/`、`usr/` 下）：
+`device-units-and-configs/`（设备导出原文，目录结构与设备 `/` 下一致；2026-12-30 补齐为全部 55 个文件）：
 
 | 文件 | 作用 |
 |---|---|
-| `/etc/systemd/system/mi6-venus.service` | Venus 晚加载 + 重试（绕 `-16` EBUSY） |
-| `/etc/systemd/system/mi6-vol1.service` | `losetup` + `mount` 拉起 `/opt/fnos-vol1.img` |
-| `/etc/systemd/system/mi6-mss-quiet.service` | 关闭 MPSS remoteproc 自动恢复，止住 WiFi 崩溃循环 |
-| `/etc/systemd/system/mi6-wifi*.service/.timer` | WiFi 连接、IP、省电、watchdog |
-| `/opt/mi6-diag/hwmon.sh` | 硬解监控（记录 `/dev/video0|1` 占用） |
-| `/usr/trim/etc/mediasrv.conf` | 当前生效的硬解配置 |
-| `/opt/mediasrv.conf.rollback-20261229` | 原始配置备份 |
-| `/etc/fstab` | 含 `/vol1` 的 `noauto` 记录 |
+| `etc/systemd/system/mi6-venus.service` | Venus 晚加载 + 重试（绕 `-16` EBUSY） |
+| `etc/systemd/system/mediasrv.service.d/{mi6-venus,trimacl-compat,zz-no-venus-gpu}.conf` | mediasrv 依赖 venus / LD_PRELOAD shim / 隐藏 `/dev/video0`、`/dev/video1`（软解原因） |
+| `etc/systemd/system/mi6-mss-quiet.service` | 关闭 MPSS remoteproc 自动恢复，止住 WiFi 崩溃循环 |
+| `etc/systemd/system/mi6-wifi*.service/.timer` | WiFi 连接、IP 兜底、省电、watchdog（含未启用的 late.timer/ip.service） |
+| `etc/modules-load.d/mi6-{wifi,gpu,btrfs,md,loop}.conf`、`etc/modprobe.d/mi6-{nobt,blacklist-pdm}.conf` | 模块加载/屏蔽（`ath10k_snoc` 被屏蔽、由 mi6-wifi.service 显式加载） |
+| `etc/systemd/system/mi6-{boot-ok,boot-reason,guard-bite,guard-ok,ok-boot,diag,devwatch,sshd,usb-gadget,usb-net,charger-data-mode,debug-telnet,network-screen-key,modem-halt,net-fallback,wifi-debug}.service` | 启动守卫、诊断、USB 网络、SSH、充电/数据仲裁等（多数 enabled，`boot-ok`/`devwatch`/`guard-ok`/`ok-boot` 为 disabled 的旧件） |
+| `usr/local/sbin/mi6-*`、`usr/local/lib/mi6-*` | 上述单元调用的脚本（含未启用的 `mi6-wifi-guard`） |
+| `etc/mi6-ssh/sshd_config` | 管理用 sshd（2022，key-only，无 PAM；`authorized_keys` 不入库） |
+| `etc/wpa_supplicant/wpa_supplicant-wlan0.conf.example` | WiFi 配置模板（真实文件含 psk，不入库） |
+| `opt/mi6-diag/hwmon.sh` | 硬解监控（记录 `/dev/video0`、`/dev/video1` 占用） |
+| `usr/trim/etc/mediasrv.conf` | 当前生效配置（`gpu.enable=false`，软解） |
+| `opt/mediasrv.conf.rollback-20261229` | 原始配置备份 |
+| `etc/fstab` | 现行极简 fstab（`/vol1` 由 fnOS `trim_init` 挂载，不再有 loop 记录） |
+| `etc/systemd/system/mi6-vol1.service` | **过时遗留**：仍描述 `losetup /opt/fnos-vol1.img`（旧 loop 方案），已 disabled，现行 `/vol1` 由 `trim_init` 挂载 |
+
+WiFi 与 GPU/硬解的完整实现说明另见 [`WIFI.md`](WIFI.md)、[`GPU-HWDECODE.md`](GPU-HWDECODE.md)，固件清单见 [`FIRMWARE.md`](FIRMWARE.md)。
 
 ## 七、备份位置（设备上）
 

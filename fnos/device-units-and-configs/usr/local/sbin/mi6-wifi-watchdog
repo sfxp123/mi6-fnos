@@ -1,0 +1,10 @@
+#!/bin/sh
+# ath10k 崩溃自愈后，mac80211 仍认为已关联，wpa_supplicant 不会重连，
+# 数据面会静默失效。用"网关或公网任一可达"判健康，避免路由器禁 ICMP 时误判。
+IF=wlan0
+gw=$(ip route show default dev "$IF" 2>/dev/null | awk '{print $3; exit}')
+[ -n "$gw" ] || exit 0
+ping -c 1 -W 2 -I "$IF" "$gw"      >/dev/null 2>&1 && exit 0
+ping -c 1 -W 3 -I "$IF" 223.5.5.5  >/dev/null 2>&1 && exit 0
+logger -t mi6-wifi-wd "both probes failed on $IF, forcing reassociate"
+/usr/sbin/wpa_cli -i "$IF" reassociate >/dev/null 2>&1

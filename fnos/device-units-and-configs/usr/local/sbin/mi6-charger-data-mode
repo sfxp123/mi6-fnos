@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+"""Leave D+/D- to SMB2 for wall chargers; retain RNDIS for USB data hosts."""
+from pathlib import Path
+import time
+
+assert b'xiaomi,sagit' in Path('/sys/firmware/devicetree/base/compatible').read_bytes().split(b'\0')
+charger=Path('/sys/class/power_supply/pmi8998_charger')
+udc=Path('/sys/kernel/config/usb_gadget/mi6/UDC')
+controller='a800000.usb'
+stable_dcp=0
+last_error=None
+print('Mi6 charger/data arbitration started',flush=True)
+while True:
+ try:
+  # Host mode owns the port; do not bind RNDIS or restart QC detection.
+  if any('USB-HOST=1' in p.read_text() for p in Path('/sys/class/extcon').glob('*/state')):
+   stable_dcp=0
+   time.sleep(1);continue
+  param=Path('/sys/module/qcom_pmi8998_charger/parameters/hvdcp')
+  if not param.exists() or param.read_text().strip()!='Y':
+   time.sleep(2);continue
+  protocol=(charger/'device/protocol_status').read_text()
+  # This policy is only for the fixed9V module, never the rejected INOV module.
+  if not all(token in protocol for token in ('usbin_options1=0x1d','adapter_allowance=0x03','hvdcp_pulse_limit=0x40')):
+   raise RuntimeError('Unexpected QC controller policy; leaving USB state unchanged')
+  online=(charger/'online').read_text().strip()=='1'
+  kind=(charger/'usb_type').read_text()
+  bound=udc.read_text().strip()
+  if not online or '[SDP]' in kind or '[CDP]' in kind:
+   stable_dcp=0
+   if not bound:
+    udc.write_text(controller+'\n')
+    print('USB detached or data source detected; RNDIS restored',flush=True)
+  elif '[DCP]' in kind:
+   state=(Path('/sys/class/udc')/controller/'state').read_text().strip()
+   stable_dcp=stable_dcp+1 if state!='configured' else 0
+   if bound and stable_dcp>=3:
+    udc.write_text('\n')
+    (charger/'device/rerun_detection').write_text('1\n')
+    print('Wall charger detected; USB data detached, QC2 detection restarted',flush=True)
+    stable_dcp=0
+  else:
+   stable_dcp=0
+  last_error=None
+ except (OSError,ValueError,RuntimeError,TypeError) as error:
+  if str(error)!=last_error:
+   print(str(error),flush=True);last_error=str(error)
+ time.sleep(1)

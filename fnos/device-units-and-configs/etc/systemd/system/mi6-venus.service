@@ -1,0 +1,11 @@
+[Unit]
+Description=Load Qualcomm Venus V4L2 codec (late load avoids clock EBUSY at early boot)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for i in $(seq 1 20); do [ -e /dev/video1 ] && exit 0; /sbin/modprobe -r venus-enc venus-dec venus-core 2>/dev/null; /sbin/modprobe venus-core; /sbin/modprobe venus-dec; /sbin/modprobe venus-enc; sleep 2; done; exit 0'
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+# 设备上真实文件为 /etc/wpa_supplicant/wpa_supplicant-wlan0.conf（含 psk，不入库）
+# 复制为 wpa_supplicant-wlan0.conf 后填入自己的 SSID / psk
+ctrl_interface=/run/wpa_supplicant
+ctrl_interface_group=0
+ap_scan=1
+update_config=1
+
+network={
+    ssid="<YOUR_SSID>"
+    psk=<YOUR_PSK>
+    key_mgmt=WPA-PSK
+    priority=1
+}

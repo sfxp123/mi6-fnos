@@ -1,0 +1,19 @@
+#!/bin/sh
+# Keep the crashing MPSS (modem) firmware from auto-restarting.
+# Every MPSS restart tears down the shared QRTR transport, which kills the
+# WCN3990 WLAN firmware and makes mac80211 emit a WARNING every ~20 s.
+# A NAS does not need the cellular modem, so leave MPSS halted instead.
+for i in $(seq 1 30); do
+    found=0
+    for r in /sys/class/remoteproc/remoteproc*; do
+        [ -e "$r/name" ] || continue
+        [ "$(cat "$r/name" 2>/dev/null)" = "4080000.remoteproc" ] || continue
+        found=1
+        echo disabled > "$r/recovery" 2>/dev/null && \
+            echo "mpss recovery disabled (state=$(cat "$r/state" 2>/dev/null))"
+    done
+    [ "$found" = 1 ] && exit 0
+    sleep 1
+done
+echo "4080000.remoteproc not found" >&2
+exit 0

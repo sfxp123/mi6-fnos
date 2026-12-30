@@ -1,0 +1,7 @@
+[Unit]
+Description=Disable WCN3990 power save (prevents MPSS dog_hb crash)
+After=mi6-wifi.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mi6-wifi-ps

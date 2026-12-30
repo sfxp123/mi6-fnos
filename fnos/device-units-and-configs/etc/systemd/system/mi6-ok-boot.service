@@ -1,0 +1,12 @@
+[Unit]
+Description=Mark successful boot and relax bring-up panic policy
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo 1 > /proc/mi6_boot_ok 2>/dev/null; touch /boot-ok-flag; sync; echo 0 > /proc/sys/kernel/panic_on_oops; echo 0 > /proc/sys/kernel/panic; echo 0 > /proc/sys/kernel/softlockup_panic; echo 0 > /proc/sys/kernel/hung_task_panic; echo 0 > /proc/sys/kernel/panic_on_rcu_stall 2>/dev/null; true'
+
+[Install]
+WantedBy=multi-user.target

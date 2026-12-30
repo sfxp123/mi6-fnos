@@ -1,0 +1,13 @@
+[Unit]
+Description=Capture PMIC/reset reason at every boot
+After=local-fs.target systemd-modules-load.service sys-kernel-debug.mount systemd-journald.service
+Wants=sys-kernel-debug.mount
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mi6-boot-reason.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Periodically disable WCN3990 power save
+
+[Timer]
+OnBootSec=8
+OnUnitActiveSec=10
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,7 @@
+[Unit]
+Description=TEMP experiment: halt MPSS after WiFi associated
+After=mi6-wifi.service multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'sleep 45; echo disabled > /sys/class/remoteproc/remoteproc2/recovery; echo stop > /sys/class/remoteproc/remoteproc2/state; echo "modem halted at $(cut -d. -f1 /proc/uptime)s" | systemd-cat -t modem-halt'

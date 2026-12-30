@@ -1,0 +1,6 @@
+#!/bin/sh
+# WCN3990 power save must stay off, otherwise the MPSS firmware starves and
+# hits its dog_hb watchdog every ~15s, tearing down the shared QRTR transport.
+[ -e /sys/class/net/wlan0 ] || exit 0
+/sbin/iw dev wlan0 set power_save off 2>/dev/null
+exit 0

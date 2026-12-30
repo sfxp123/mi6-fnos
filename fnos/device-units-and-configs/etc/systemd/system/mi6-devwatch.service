@@ -1,0 +1,15 @@
+[Unit]
+Description=Create missing block device nodes (nspawn helper)
+DefaultDependencies=no
+After=systemd-tmpfiles-setup-dev.service
+Before=local-fs.target
+ConditionPathExists=/sys/class/block
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/mi6-devwatch.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=sysinit.target

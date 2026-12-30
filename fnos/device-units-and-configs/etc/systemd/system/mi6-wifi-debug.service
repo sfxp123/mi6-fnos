@@ -1,0 +1,11 @@
+[Unit]
+Description=Dump dmesg snapshot for WiFi debugging
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'sleep 60; { echo "=== dmesg ath10k/QMI ==="; dmesg | grep -iE "ath10k|wcn3990|rmtfs|q6v5|remoteproc|qmi|wlan" ; echo "=== units ==="; systemctl --no-pager status rmtfs pd-mapper tqftpserv mi6-wifi mi6-wifi-ip 2>&1 | head -60; echo "=== links ==="; ip link; } > /var/log/mi6-wifi-debug.log 2>&1; sync'
+
+[Install]
+WantedBy=multi-user.target

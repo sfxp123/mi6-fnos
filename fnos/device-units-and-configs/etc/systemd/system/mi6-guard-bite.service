@@ -1,0 +1,11 @@
+[Unit]
+Description=Disarm mi6 boot guards (proc mi6_guard + mi6_boot_ok) once userspace is actually usable; otherwise leave them armed so the device auto-falls back to TWRP
+After=sshd.service network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for i in $(seq 1 30); do if ip -4 addr show wlan0 2>/dev/null | grep -q "inet 192.168.123." || (pgrep -x sshd >/dev/null 2>&1 && ip link show usb0 >/dev/null 2>&1); then echo ok > /proc/mi6_guard 2>/dev/null; echo 1 > /proc/mi6_boot_ok 2>/dev/null; touch /boot-ok-flag; sync; echo "mi6-guard-bite: system usable, guards disarmed" > /dev/kmsg; exit 0; fi; sleep 4; done; echo "mi6-guard-bite: system not usable in time, leaving WDT armed (auto fallback to TWRP)" > /dev/kmsg'
+
+[Install]
+WantedBy=multi-user.target

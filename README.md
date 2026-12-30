@@ -28,18 +28,31 @@ scripts/  内核打包/刷写辅助脚本、WiFi 单元、硬解监控脚本
 fnos/     设备侧 systemd 单元、mediasrv 配置、存储空间修复 SQL、移植现状说明
 ```
 
-复现方式（两条命令即可拿到全部源码）：
+复现方式（三条命令即可拿到全部源码）：
 
 ```bash
 git clone -b qcom-msm8998-6.18.y https://github.com/msm8998-mainline/linux
 cd linux && git checkout c061d70            # 基线 commit 见 kernel/UPSTREAM_COMMIT.txt
 git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
+git apply /path/to/kernel/patches/0003-new-source-files.patch
 ```
 
 **完整源码包（离线备份）**：<https://github.com/sfxp123/mi6-fnos/releases/tag/v6.18.0-mi6-618>
-`mi6-fnos-kernel-src-6.18.0-mi6-618.tar.gz`（296 MB）是**已应用全部改动**的完整 6.18 源码树（排除 `.git` 与编译产物），解压即可 `make`；sha256 `0da76918830c9d85bbde4fb527909deb84785778c78bb578f51909c1ceee912d`。
+`mi6-fnos-kernel-src-6.18.0-mi6-618.tar.gz`（310 MB）是**已应用全部改动**的最终编译树快照（含 `.config`、`System.map`、`vmlinux.unstripped`，无 `.git`），解压即可 `make`；sha256 `0da76918830c9d85bbde4fb527909deb84785778c78bb578f51909c1ceee912d`。
 
-`0001-mi6-618-working-tree.patch` 是从**实际参与编译的源码树**（`/tmp/k618/work`）相对上游基线导出的完整 diff，共 24 个文件，覆盖 clk / gdsc、adreno / DPU / DSI、arm-smmu、venus（7 个文件）、ath10k、sagit 设备树等。
+运行内核 = 基线 `c061d70` + `0001`（24 文件 diff，覆盖 clk、adreno/DPU/DSI、arm-smmu、venus 7 文件、ath10k、sagit 设备树、两个 Makefile 钩子）+ `0003`（新增 `init/mi6_boot_guard.c`、`drivers/misc/mi6_watchdog.c` 两个源文件；`0001` 的 Makefile 已引用它们）。**已实测**：基线上依次打这两个补丁后，26 个文件与 Release 源码包逐字节一致。`0000-local.patch` 是早期实验补丁（相机 IMX386 / 充电器 / a5xx 抢占等），在基线上已打不上、改动也不在运行内核里，仅作存档（详见 `kernel/README.md` 第 2 节）。
+
+### 1.1 完整性清单（2026-12-30 核对）
+
+| 类别 | 仓库里有什么 | 是否完整 |
+|---|---|---|
+| 设备（整机适配） | 设备侧 55 个单元/脚本/配置原文：`fnos/device-units-and-configs/`（`etc/systemd/system/mi6-*.service` / `*.timer`、`mediasrv.service.d/*`、`modules-load.d/*`、`modprobe.d/*`、`wpa_supplicant/*.example`、`usr/local/sbin/mi6-*`、`usr/local/lib/mi6-*`、`usr/trim/etc/mediasrv.conf`、`fstab`、`mi6-ssh/sshd_config`）；不含 wpa psk / SSH 私钥 | ✅ 完整（密码类文件按约定不入库） |
+| 设备树 | `kernel/msm8998-xiaomi-sagit.dts`（运行版，820 行，含 `0001` 的 venus/remoteproc/mdss/dsi/adreno 节点）+ 编译好的 `kernel/msm8998-xiaomi-sagit.dtb`；`msm8998.dtsi` 改动在 `0001` 内 | ✅ 完整 |
+| 驱动 / 内核补丁 | `kernel/patches/0001`（24 文件）+ `0003`（2 新文件）+ `0002`（btrfs 模块）；上游基线与 commit 见 `kernel/UPSTREAM_COMMIT.txt`；完整源码树按上述命令可重建（不入库） | ✅ 完整可复现 |
+| 内核配置 | `config-6.18.0-mi6-618`（运行版，与设备 `/proc/config.gz` 差 3 项）、`-with-btrfs`、`-with-btrfs-md`、`config-k618-r7` | ✅ 完整 |
+| 内核产物 / 模块 | `kernel/prebuilt/`：`boot-fnos-618-gpu.img`、`Image.gz`、`modules.tar.gz`、`btrfs-modules`、`md-modules`、`dtb` | ✅ 完整 |
+| 固件（/lib/firmware） | 不入库（193 MB）；清单与 sha256 见 `fnos/FIRMWARE.md`（ath10k WCN3990 `hw1.0`、venus-4.4、msm8998/xiaomi 的 SLPI/ADSP/MPSS/zap、a5xx fw） | ⚠️ 只留清单，需从原机拷贝 |
+| 实现文档 | WiFi：`fnos/WIFI.md`；GPU/硬解：`fnos/GPU-HWDECODE.md`；fnOS 侧：`fnos/README.md`；内核：`kernel/README.md` | ✅ 已写清（本次补齐） |
 
 **fnOS 侧补丁包（2026-12-30）**：<https://github.com/sfxp123/mi6-fnos/releases/tag/trimacl-shim-20261230>
 `mi6-fnos-trimacl-shim-20261230.tar.gz` —— trim ACL 兼容 shim 的源码、aarch64 产物、安装/回退脚本、两个 App 的 `service-setup`、mediasrv venus drop-in。
@@ -53,10 +66,10 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
 1. **主线 6.18 内核启动**：msm8998-mainline 源码树 + 定制 patch，UFS 根分区 `/dev/sda17` 正常挂载，8 核 5.5 G 内存。
 2. **显示**：DSI 面板点亮、方向旋转、DPMS 亮屏（解决"背光亮但黑屏"）。
 3. **GPU**：adreno + freedreno 正常，`/dev/dri/card0` + `renderD128`，`GL_RENDERER: FD540`、`OpenGL ES 3.1 Mesa 25.0.7`，glmark2 845–1239 FPS。
-4. **WiFi**：`ath10k_snoc` + WCN3990 可用。根因链为 MPSS `dog_hb` 周期性崩溃 → remoteproc 重启 → QRTR 传输被拆 → ath10k 判固件崩溃。修复：`mi6-mss-quiet.service` 尽早禁用 recovery、固定 MAC `4c:49:e3:5a:0b:50`、关省电、watchdog 双目标探活。冷启动约 28 s 可用，公网 ping 10/10、~25 ms，长时间稳定。
+4. **WiFi**：`ath10k_snoc` + WCN3990 可用。根因链为 MPSS `dog_hb` 周期性崩溃 → remoteproc 重启 → QRTR 传输被拆 → ath10k 判固件崩溃。修复：`mi6-mss-quiet.service` 尽早禁用 recovery、固定 MAC `4c:49:e3:5a:0b:50`、关省电、watchdog 双目标探活。冷启动约 28 s 可用，公网 ping 10/10、~25 ms，长时间稳定。**完整实现机制（单元/脚本/时序/自愈/回滚/固件）见 [`fnos/WIFI.md`](fnos/WIFI.md)**。
    - **2026-12-29 开机 WiFi 不稳的根因**：`/etc/modules-load.d/mi6-wifi.conf` 里的 `ath10k_snoc` 在 11.8 s 被 `systemd-modules-load` 加载，早于 MPSS 固件 13.0 s 启动完成 → ath10k 的 QMI probe 卡住、`wlan0` 从未出现；29 s MPSS `dog_hb` 崩溃时 recovery 已被 `mi6-mss-quiet` 禁用，MPSS 停在 crashed，wlan0 永久消失（表现像“死机/反复重启”）。修法：从 `modules-load.d/mi6-wifi.conf` 去掉 `ath10k_snoc`，由 `mi6-wifi.service` 的 `ExecStartPre` 等到 `4080000.remoteproc` 处于 `running` 且 `recovery=disabled` 后再 `modprobe ath10k_snoc`；同时 `ExecStartPost` 补上默认路由。冷启动实测：14.3 s QMI chip_id 正常、21.3 s 关联成功、IP/路由就绪，开机 6 分钟内无 `dog_hb`。配置见 `scripts/mi6-wifi.service`、`scripts/mi6-wifi-modules-load.conf`（设备备份 `/opt/mi6-wifi-backup-20261229/`）。
    - **数据面静默失效**：`wlan0` 仍显示已关联+有 IP，但 ARP FAILED/ICMP 全丢（ath10k 偶发 `failed to extract amsdu: -11` 后重连但 wpa 不重协商）。自愈靠两个 timer：`mi6-wifi-ps.timer`（每 10 s `iw set power_save off`）与 `mi6-wifi-watchdog.timer`（每 30 s 探网关/公网，失败则 `wpa_cli reassociate`）。**这两个 timer 被 disable 时就会出现“WiFi 又连不上”**——重装/重写 `mi6-wifi.service` 后务必 `systemctl enable --now mi6-wifi-ps.timer mi6-wifi-watchdog.timer`。
-5. **Venus 硬件编解码设备**：`/dev/video0`（encoder）、`/dev/video1`（decoder）注册成功，支持 H264/HEVC/VP9/VP8/MPEG2/MPEG4/VC1/H263/XVID。早启动会因 `core_clks_enable` 返回 `-16` 失败，用 `mi6-venus.service` 晚加载 + 重试（20 次 / 2 s）解决。
+5. **Venus 硬件编解码设备**：`/dev/video0`（encoder）、`/dev/video1`（decoder）注册成功，支持 H264/HEVC/VP9/VP8/MPEG2/MPEG4/VC1/H263/XVID。早启动会因 `core_clks_enable` 返回 `-16` 失败，用 `mi6-venus.service` 晚加载 + 重试（20 次 / 2 s）解决。**GPU 与影视硬解的实现机制、当前软解原因、再试硬解步骤见 [`fnos/GPU-HWDECODE.md`](fnos/GPU-HWDECODE.md)**。
 6. **Docker**：补齐 netfilter 模块（`NETFILTER_XTABLES_LEGACY` 需 `make syncconfig`），`iptables-legacy` 后端，bridge `172.17.0.0/16` 正常。
 7. **btrfs 内核模块已补齐（2026-12-29）**：为 6.18.0-mi6-618 编译并安装 `btrfs.ko` 及全部依赖（`raid6_pq`、`xor`/`xor_neon`、`zstd_compress`、`zlib_deflate`、`blake2b_generic`、`xxhash_generic`，`lzo` 原有），已 `mkfs.btrfs` + 挂载 + 写入 + 卸载重挂读取全部通过；`modprobe btrfs` 依赖链正常，`/etc/modules-load.d/mi6-btrfs.conf` 开机自动加载。
    - 注意：为保持运行内核符号 CRC 不变（避免重刷 boot.img），**未启用** `CONFIG_BLK_CGROUP_PUNT_BIO`，改用补丁 `patches/0002-btrfs-module-without-blkcg-punt.patch`（Kconfig 去掉 select + `bio.c` 直接 `submit_bio`）。`raid6_pq` 在 6.18 上加载正常（6.0 时代死机问题未复现）。
@@ -85,7 +98,7 @@ git apply /path/to/kernel/patches/0001-mi6-618-working-tree.patch
     已覆盖 17 个 systemd 单元（trim_main / trim_app_center / trim_upload / filestor_service / mediasrv / smbd …）+ trim.photos、trim.media 两个 App 的 `service-setup`。
     源码/安装脚本/产物：[`fnos/trim-acl-shim/`](fnos/trim-acl-shim/)，Release `trimacl-shim-20261230`。
 19. **网页上传 / 应用授权恢复正常（2026-12-30）**：shim 生效后 `POST /app-center/v2/config/app/authorization-path` 由 500+panic 变为 **200**，`/vol1/1000/视频` 写入 `user.trim_acl`，`trim_upload`/`filestor_service`/`trim.photos` 的 ACL 判定不再报 `hasFileWriteAccess`；`trim-media` 的 `GET /v/api/v1/server/getAppAuthorizedDir` 能返回授权目录。
-20. **影视播放可用（2026-12-30，CPU 软解）**：由设备使用者自行绕通，`mediasrv.conf` 当前为 `gpu.enable=false` / `selectedGpuSequence=0`。硬解参数与日志保留在 `fnos/README.md` 第四节，供后续实验。
+20. **影视播放可用（2026-12-30，CPU 软解）**：由设备使用者自行绕通。当前软解由两把锁保证：`mediasrv.conf` 为 `gpu.enable=false` / `selectedGpuSequence=0`，且 `mediasrv.service.d/zz-no-venus-gpu.conf` 用 `InaccessiblePaths=/dev/video0 /dev/video1` 把 Venus 节点从 mediasrv 的 namespace 里隐藏。硬解参数、日志口径与再试硬解的操作路径见 [`fnos/GPU-HWDECODE.md`](fnos/GPU-HWDECODE.md) 与 `fnos/README.md` 第四节。
 21. **FN Connect 正常使用（2026-12-30）**：面板远程访问（fnOS 官方中转）已可用，无需公网端口映射。
 
 ---
@@ -131,11 +144,14 @@ kernel/
   build_v13.sh                          #13 内核构建脚本（每一步都可读）
   config-k618-r7                       构建用 base config
   config-6.18.0-mi6-618                /boot 里运行内核实测配置
-  msm8998-xiaomi-sagit.dts             设备树源码（运行版）
+  msm8998-xiaomi-sagit.dts             设备树源码（运行版，含 0001 改动，820 行）
   msm8998-xiaomi-sagit.dtb             设备树二进制
-  patches/0000-local.patch             clk/gdsc/venus 等手工补丁（构建前先打）
   patches/0001-mi6-618-working-tree.patch
-                                       编译树相对上游的完整 diff（24 文件，推仓库主体）
+                                       相对上游基线的 24 文件 diff（运行内核主体）
+  patches/0003-new-source-files.patch  新增 init/mi6_boot_guard.c、drivers/misc/mi6_watchdog.c
+  patches/0002-btrfs-module-without-blkcg-punt.patch
+                                       追加 btrfs 模块用（-p0，相对 fs/）
+  patches/0000-local.patch             早期实验补丁存档（相机/充电器/a5xx 抢占，未进运行内核）
   prebuilt/boot-fnos-618-gpu.img       Android boot v0，kernel+dtb+initramfs，fastboot boot 用
   prebuilt/Image.gz                    Image.gz（k618-v14 构建）
   prebuilt/modules.tar.gz              内核模块集合（含 venus 等）
@@ -146,8 +162,11 @@ scripts/
   mi6-wifi.service / mi6-wifi-late.timer
 fnos/
   README.md                            fnOS 侧现状、修复动作与已知问题
+  WIFI.md                              ★ WiFi（WCN3990）完整实现：单元分工/时序/自愈/回滚
+  GPU-HWDECODE.md                      ★ GPU 与 Venus 硬解实现：当前软解机制、日志口径、再试硬解步骤
+  FIRMWARE.md                          /lib/firmware 固件清单与 sha256（固件本身不入库）
   fix-vol1-mount.sql                   存储空间登记修复（"没有存储空间"）
-  device-units-and-configs.tar.gz      设备导出的 mi6-* 单元、mediasrv.conf、fstab
+  device-units-and-configs/            设备导出的全部单元/脚本/配置（55 文件，路径与设备一致）
   trim-acl-shim/                       ★ trim ACL 用户态兼容 shim（上传/授权/共享的公共根因）
     README.md                          原理、魔术 dirfd 表、安装/回退、验证、已知限制
     src/trim_acl_shim.c                单文件源码（xattr 翻译 + acl_check + dirfd 模拟）
@@ -164,7 +183,8 @@ fnos/
 - 设备全程 RAM 运行：`fastboot boot` 不改分区；TWRP 作为救援环境已验证可无按键进入。
 - trim ACL shim 回退：`cd fnos/trim-acl-shim && bash install.sh --rollback`（删除 drop-in 并还原两个 App 的 `service-setup`），原始文件在设备 `/opt/shim-backup-20261230/`。
 - 备份位置（设备）：`/opt/boot-pre-v6/v7/v8.img`、`/data/backup/*`、`/opt/trim-db-backup-20261229.sql`、`/opt/appcenter-backup-20261229.sql`、`/opt/mediasrv.conf.rollback-20261229`、`/opt/shim-backup-20261230/`。
-- WiFi 回滚：`systemctl disable mi6-mss-quiet mi6-wifi-watchdog.timer`，`echo enabled > /sys/class/remoteproc/remoteproc0/recovery`。
+- WiFi 回滚：`systemctl disable --now mi6-wifi mi6-wifi-ps.timer mi6-wifi-watchdog.timer mi6-mss-quiet`，`echo enabled > /sys/class/remoteproc/remoteproc1/recovery`（MPSS 是 remoteproc1；详见 `fnos/WIFI.md` 第 5 节）。
+- 硬解回滚：恢复 `mediasrv.service.d/zz-no-venus-gpu.conf` 与 `gpu.enable=false`，`systemctl daemon-reload && systemctl restart mediasrv`（详见 `fnos/GPU-HWDECODE.md` 第 5 节）。
 - 仓库内**不含**任何 WiFi 密码、SSH 私钥、fnOS 账号口令、面板 token。
 
 ## 六、相关仓库

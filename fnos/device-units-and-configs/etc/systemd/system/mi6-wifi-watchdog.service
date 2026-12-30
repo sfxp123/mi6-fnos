@@ -1,0 +1,6 @@
+[Unit]
+Description=WiFi data-path watchdog (reassociate after ath10k restart)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mi6-wifi-watchdog

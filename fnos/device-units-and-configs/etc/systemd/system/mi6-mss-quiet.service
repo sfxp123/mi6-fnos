@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep crashing MPSS firmware from restarting (protects WLAN transport)
+DefaultDependencies=no
+After=sysinit.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mi6-mss-quiet
+
+[Install]
+WantedBy=sysinit.target

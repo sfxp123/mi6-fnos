@@ -1,0 +1,11 @@
+[Unit]
+Description=Dump boot diagnostics to /var/log/mi6-diag.log
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'sleep 90; { echo "=== date ==="; date; echo "=== uptime ==="; uptime; echo "=== ip addr ==="; ip addr; echo "=== ip route ==="; ip route; echo "=== mounts ==="; cat /proc/mounts; echo "=== failed units ==="; systemctl --no-pager --failed; echo "=== ssh ==="; systemctl --no-pager status ssh | head -15; echo "=== NM ==="; systemctl --no-pager status NetworkManager | head -15; } > /var/log/mi6-diag.log 2>&1; sync'
+
+[Install]
+WantedBy=multi-user.target

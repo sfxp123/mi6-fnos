@@ -1,0 +1,12 @@
+[Unit]
+Description=Mi6 static IP + default route on wlan0
+After=mi6-wifi.service
+Wants=mi6-wifi.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for i in $(seq 1 60); do if ip addr show wlan0 2>/dev/null | grep -q "192.168.123.112"; then exit 0; fi; ip link set wlan0 up 2>/dev/null; ip addr add 192.168.123.112/24 dev wlan0 2>/dev/null; ip route show default 2>/dev/null | grep -q . || ip route add default via 192.168.123.1 dev wlan0 2>/dev/null; sleep 2; done; exit 0'
+
+[Install]
+WantedBy=multi-user.target
